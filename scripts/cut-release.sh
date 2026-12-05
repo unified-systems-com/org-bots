@@ -66,6 +66,20 @@ PIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../release-please" && pwd)"
 
 gh repo view "$REPO" --json name >/dev/null   # fails loudly on a typo or no access
 
+# A repository that tags itself (`"skip-github-release": true` at the top of its
+# release-please-config.json; tap since tap#1683) is never cut here: its own release workflow
+# tags a release only after its gate passes, and step 1 below could relabel a release PR its
+# maintainer deliberately took off `autorelease: pending`. The same marker the workflow reads.
+tags_itself="$(gh api "repos/${REPO}/contents/release-please-config.json" --jq .content \
+  | base64 --decode \
+  | jq -r 'if has("skip-github-release") then .["skip-github-release"] | if type == "boolean" then tostring else "invalid" end else "false" end')" \
+  || { echo "could not read ${REPO}'s release-please-config.json" >&2; exit 1; }
+case "$tags_itself" in
+  false) ;;
+  true) echo "${REPO} tags itself (skip-github-release: true); nothing to cut by hand." >&2; exit 1 ;;
+  *) echo "${REPO}'s release-please-config.json sets skip-github-release to something other than true or false" >&2; exit 1 ;;
+esac
+
 RP_TOKEN="$(gh auth token)"
 [[ -n "$RP_TOKEN" ]] || { echo "gh auth token returned nothing: run gh auth login" >&2; exit 1; }
 export RP_TOKEN REPO

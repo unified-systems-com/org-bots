@@ -102,7 +102,12 @@ all repositories in the org. Each run:
    workflow file). The token lasts an hour and is revoked when the job ends;
 2. per repository, runs `release-please github-release` (tags and publishes a release whose PR a
    human has merged), then `release-please release-pr` (opens or refreshes the one rolling release
-   PR), then the boot-record digest refresh. The PR is on a branch in the repository itself,
+   PR), then the boot-record digest refresh. A repository that tags itself declares
+   `"skip-github-release": true` at the top level of its `release-please-config.json`, and the run
+   skips its `github-release` step by name (the release-please CLI honours the same key, so
+   `scripts/cut-release.sh` does not tag it either). tap does, since tap#1683: its own release
+   workflow creates the tag and the GitHub Release only after its release gate passes. Absent or
+   `false`, the run tags as before; any other value fails that repository. The PR is on a branch in the repository itself,
    labelled `autorelease: pending` by release-please, so the repository's own checks run on it
    without an "Approve and run" step and release-please finds it again by the label.
 

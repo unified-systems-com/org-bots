@@ -10,8 +10,13 @@
 # Per repository, in this order (what release-please-action does):
 #   1. `github-release`: if a release PR has been merged since the last run, tag the merge
 #      commit vX.Y.Z and publish the GitHub Release. The tag is made with the App token, so the
-#      target's tag-push workflows (release-sbom.yml, publish-release-tags) run on it; a
-#      GITHUB_TOKEN-made tag would trigger nothing.
+#      target's tag-push workflows (release-sbom.yml) run on it; a GITHUB_TOKEN-made tag would
+#      trigger nothing. SKIPPED for a repository that tags itself: one whose
+#      release-please-config.json sets `"skip-github-release": true` at its top level (tap, since
+#      tap#1683: its release workflow tags a release only after its release gate passes). The
+#      key is release-please's own, so the CLI would build no release there anyway; reading it
+#      here makes the skip explicit and named in the log, and a value that is not a boolean fails
+#      the repository rather than being guessed at.
 #   2. `release-pr`: open or refresh the one rolling release PR from the conventional commits
 #      since the last release. The branch is in the repository itself, labelled by release-please
 #      (`autorelease: pending`), so the repository's own checks run on it as on any PR.
@@ -190,8 +195,29 @@ jobs:
               continue
             fi
 
+            # The "tags itself" marker: release-please's own top-level `skip-github-release`, read
+            # from the repository's config on its default branch, as release-please reads it.
+            # Absent or false: this run tags. true: the repository tags itself, step 1 is skipped.
+            # Anything else stops this repository.
+            if ! tags_itself=$(gh api "repos/${repo}/contents/release-please-config.json" --jq '.content' \
+                                | base64 -d | jq -r 'if has("skip-github-release") then .["skip-github-release"] | if type == "boolean" then tostring else "invalid" end else "false" end'); then
+              echo "::endgroup::"
+              echo "::error::could not read ${repo}'s release-please-config.json"
+              failed+=("$repo"); continue
+            fi
+            case "$tags_itself" in
+              true|false) ;;
+              *)
+                echo "::endgroup::"
+                echo "::error::${repo}'s release-please-config.json sets skip-github-release to something other than true or false"
+                failed+=("$repo"); continue
+                ;;
+            esac
+
             # 1. Tag and publish a release whose PR a human has merged. Not capped: it opens no PR.
-            if ! npx --no-install release-please github-release \
+            if [[ "$tags_itself" == "true" ]]; then
+              echo "::notice::${repo} tags itself (skip-github-release: true); github-release skipped"
+            elif ! npx --no-install release-please github-release \
                  --token="$RP_TOKEN" --repo-url="$repo" \
                  --config-file=release-please-config.json \
                  --manifest-file=.release-please-manifest.json; then
