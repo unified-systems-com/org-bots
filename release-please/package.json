@@ -3,7 +3,7 @@
   "private": true,
   "description": "Pins the release-please CLI and its whole dependency closure (package-lock.json) for .github/workflows/release-please.yml.",
   "dependencies": {
-    "release-please": "17.11.2"
+    "release-please": "17.12.0"
   },
   "overrides": {
     "minimatch": "11.0.1"
