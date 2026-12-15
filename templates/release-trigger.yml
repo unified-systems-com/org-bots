@@ -11,37 +11,68 @@
 # dispatch org-bots' workflow. The token here is minted from the `tap-release-trigger` GitHub App,
 # which is installed on org-bots ONLY and holds ONE permission, Actions: write (plus the mandatory
 # Metadata: read). It cannot push, tag, open a PR or read a secret anywhere, and it cannot reach
-# any repository but org-bots. Its key is the org secret TAP_RELEASE_TRIGGER_PRIVATE_KEY, visible
-# to the fleet repositories only; the client ID is the org variable TAP_RELEASE_TRIGGER_CLIENT_ID.
+# any repository but org-bots (org-bots README, "Release on merge", for everything Actions: write
+# allows there).
 #
-# What org-bots does with the dispatch: checks the name against its own fleet discovery (tap or a
-# `tap-plugin`-topic repository; any other name fails the run), queues behind any run in progress
-# (none is dropped), then, as the `tap-release-please` App, tags and releases the merged PR and
-# opens the next release PR. Nothing here touches this repository.
+# Where the key is: the secret TAP_RELEASE_TRIGGER_PRIVATE_KEY of THIS repository's
+# `release-trigger` ENVIRONMENT, whose deployment branch policy admits the default branch only
+# (client ID: the environment variable TAP_RELEASE_TRIGGER_CLIENT_ID). GitHub matches that policy
+# against the run's GITHUB_REF, and "A job that references an environment must follow any
+# protection rules for the environment before running or accessing the environment's secrets"
+# (GitHub, "Managing environments for deployment"). So a workflow run from any other branch,
+# including a branch that edits this file, is refused the environment and never sees the key.
+# org-bots' scripts/provision-release-trigger.sh creates the environment, its policy, the secret
+# and the variable.
+#
+# Why `push` and not `pull_request` `closed`: a `pull_request` run's GITHUB_REF is
+# refs/pull/<n>/merge for every PR, so a default-branch-only policy refuses it, and admitting
+# refs/pull/*/merge would admit every PR's own copy of this file. The release PR's merge is a push
+# to the default branch that moves .release-please-manifest.json, and that push runs this file as
+# merged.
 name: release-trigger
 
 on:
-  pull_request:
-    types: [closed]
+  push:
+    branches: [main]
+    paths: [".release-please-manifest.json"]
 
 permissions: {}
 
 jobs:
   dispatch:
-    # Only a release-please PR that was MERGED into the default branch, from a branch in this
-    # repository (not a fork), still labelled `autorelease: pending`: that label is what
-    # release-please's github-release looks for, so without it there is nothing to release.
-    if: >-
-      github.event.pull_request.merged == true
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.base.ref == github.event.repository.default_branch
-      && startsWith(github.event.pull_request.head.ref, 'release-please--')
-      && contains(github.event.pull_request.labels.*.name, 'autorelease: pending')
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    environment: release-trigger
+    permissions:
+      contents: read        # list this commit's pull requests
+      pull-requests: read
     steps:
+      # The manifest can also move by a hand edit. Dispatch only for the merge of a release-please
+      # PR: merged, from a `release-please--*` branch in this repository, still labelled
+      # `autorelease: pending` (what release-please's github-release looks for; without it there is
+      # nothing to release).
+      - name: Is this push a release-please merge?
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/${REPO}/commits/${SHA}/pulls" --jq '[.[]
+                | select(.merged_at != null)
+                | select(.head.repo.full_name == env.REPO)
+                | select(.head.ref | startswith("release-please--"))
+                | select([.labels[].name] | index("autorelease: pending") != null)] | length')
+          if [[ "$n" == "0" ]]; then
+            echo "::notice::${SHA} moved the manifest but is not a release-please merge; nothing dispatched"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint a tap-release-trigger token for org-bots only (Actions write)
+        if: steps.check.outputs.release == 'true'
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -52,6 +83,7 @@ jobs:
           permission-actions: write
 
       - name: Dispatch org-bots release-please for this repository
+        if: steps.check.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPO_NAME: ${{ github.event.repository.name }}

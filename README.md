@@ -13,8 +13,10 @@ credential here that can write to org repositories, scoped per run as described 
 The repository is **public** (since 2026-09-28). Nothing here is secret, and the controls are
 designed to hold with the design known, not to depend on it being hidden. Merges to `main` need
 one approving review from a code owner other than the author, including of the latest push (the
-org ruleset `org-bots-two-person`, no bypass), and every run of the `bots` environment, which
-holds the bot's token, needs criticalsec's approval with admin bypass off. No workflow here runs
+org ruleset `org-bots-two-person`, no bypass), and the `bots` environment, which holds the bots'
+keys, admits runs from `main` only, with no required reviewer and admin bypass off (its one
+protection rule is that deployment branch policy; checked 2026-12-15). A run reaches the keys
+only from a workflow already merged to `main`. No workflow here runs
 on `pull_request`, so a fork's PR can trigger only GitHub's read-only CodeQL scan.
 
 ## What is in it
@@ -26,7 +28,8 @@ on `pull_request`, so a fork's PR can trigger only GitHub's read-only CodeQL sca
 | `renovate/preset.js` | The shared repository config every discovered repository gets, including tap's boot-record pin manager, exact pins for plugins' third-party Python dependencies (plugins have no lock file), and the TAP floor (`requires_tap`), which moves when TAP's minor version does and never for a patch |
 | `renovate/boot-records/` | The digest refresh Renovate runs after bumping an in-package boot record: `refresh.py`, tap's `tap.boot_records` vendored at a pinned commit (`tap/`, `tap-vendor.json`), `vendor.py` to check or move the pin, and its offline tests |
 | `.github/workflows/release-please.yml` | release-please as the App, over the discovered repositories and tap: `github-release`, then `release-pr`, then the boot-record digest refresh. Hourly over the whole fleet, tap included; by dispatch, the same (`fleet`, the default) or one repository (`only`) |
-| `templates/release-trigger.yml` | The caller a fleet repository carries as `.github/workflows/release-trigger.yml`: on its release PR's merge, it dispatches `release-please.yml` here for itself, as the `tap-release-trigger` App (see [Release on merge](#release-on-merge)) |
+| `templates/release-trigger.yml` | The caller a fleet repository carries as `.github/workflows/release-trigger.yml`: on its release PR's merge to `main`, in its `release-trigger` environment, it dispatches `release-please.yml` here for itself, as the `tap-release-trigger` App (see [Release on merge](#release-on-merge)) |
+| `scripts/provision-release-trigger.sh` | Creates or converges each fleet repository's `release-trigger` environment (default-branch-only policy, the App key as its secret, the client ID as its variable), as the org owner with their own `gh` login. Dry run by default |
 | `scripts/discover_fleet.py` | Which repositories both bots and `approve_bot_runs.py` act on: see [The fleet](#the-fleet) |
 | `scripts/cut-release.sh` | `github-release` run by the maintainer, by hand, for one repository. Optional: the App's run tags every merged release PR, tap's included, on its own. Dry run by default |
 | `scripts/approve_bot_runs.py` | Approves the old fork bot's PR workflow runs that wait for "Approve and run", by fixed rules. Dry run by default. Not used by the App lane; delete it once nothing needs it |
@@ -130,7 +133,7 @@ There are two here: the private keys of the release-please and Renovate Apps.
 | --- | --- | --- |
 | `TAP_RELEASE_PLEASE_PRIVATE_KEY` | the `bots` environment of this repository | mints installation tokens for the `tap-release-please` App, which is installed on all repositories in the org; each run's token names only that run's repositories: `contents: write` (branches, tags, releases) and `pull-requests: write`; no `workflows` permission, no administration |
 | `TAP_RENOVATE_PRIVATE_KEY` | the `bots` environment of this repository | mints installation tokens for the `tap-renovate` App, which is installed on all repositories in the org; each run's token names only that run's repositories: `contents: write`, `pull-requests: write`, `workflows: write` and `vulnerability-alerts: read`; no administration |
-| `TAP_RELEASE_TRIGGER_PRIVATE_KEY` | an org secret visible to the fleet repositories only (not this one) | nothing directly: mints tokens for the `tap-release-trigger` App, installed on THIS repository only, with Actions: write and nothing else. It can make the bots above run on demand, and so write what they write (see "What a stolen App key gets") |
+| `TAP_RELEASE_TRIGGER_PRIVATE_KEY` | the `release-trigger` environment of each fleet repository (default branch only; not in this repository) | nothing directly: mints tokens for the `tap-release-trigger` App, installed on THIS repository only, with Actions: write and nothing else. It can make the bots above run on demand, and so write what they write (see "What a stolen App key gets") |
 | The maintainer's `gh` login | the maintainer's machine | whatever the maintainer can; used by `cut-release.sh` and `run-as-maintainer.sh` for tap |
 | `FORK_BOT_TOKEN` | retired: delete it from the `bots` environment once the App pilot has run clean | the suspended fork bot's own forks |
 
@@ -153,7 +156,8 @@ installed on, until the key is deleted in the App's settings. The release-please
 branches, open PRs, and create tags and releases there. The Renovate key: push branches and open
 PRs, and, because it holds `workflows: write`, put a change to a workflow file on a branch (not
 on `main`). Neither gets `main` or a merge, if the rulesets below hold. The release-trigger key
-(readable by any workflow that can be pushed to a selected fleet repository) gets Actions: write
+(readable only by a job in a fleet repository's `release-trigger` environment, which admits that
+repository's default branch only, so only by a workflow already merged there) gets Actions: write
 on this repository only. That is everything GitHub lists under "Repository permissions for
 Actions", and it reaches further than dispatching one workflow:
 
@@ -232,11 +236,26 @@ A fleet repository that carries `templates/release-trigger.yml` (as
 `.github/workflows/release-trigger.yml`) starts this repository's release-please run for itself
 the moment its release PR is merged, and the hourly run stays as the backstop (Q154 a).
 
-- **The caller** runs on `pull_request` `closed`, and only for a PR that was merged into the
-  default branch, from a `release-please--*` branch in the repository itself, still labelled
-  `autorelease: pending`. It mints a token from the `tap-release-trigger` App for org-bots only,
-  with `actions: write` only, and runs
+- **The caller** runs on `push` to `main` that moves `.release-please-manifest.json`, in the
+  repository's `release-trigger` environment. It first asks GitHub which PR the pushed commit
+  merged, and goes on only for a merged PR from a `release-please--*` branch in the repository
+  itself still labelled `autorelease: pending`; a hand edit of the manifest dispatches nothing.
+  It then mints a token from the `tap-release-trigger` App for org-bots only, with
+  `actions: write` only, and runs
   `gh workflow run release-please.yml -R unified-systems-com/org-bots --ref main -f only=<its name>`.
+- **The key is in an environment, not an org secret.** Each fleet repository holds it as the
+  secret `TAP_RELEASE_TRIGGER_PRIVATE_KEY` of its own `release-trigger` environment, whose
+  deployment branch policy admits the default branch only. GitHub matches that policy against
+  the run's `GITHUB_REF` ("The deployment branch or tag rule is matched against the `GITHUB_REF`
+  of the workflow run"), and "A job that references an environment must follow any protection
+  rules for the environment before running or accessing the environment's secrets" (GitHub,
+  "Deployments and environments" and "Managing environments for deployment"). So a job from any
+  other branch, including one that edits the caller, is refused the environment and never
+  receives the key; only a workflow merged to the default branch, through that repository's
+  review, can use it. An org secret, by contrast, is readable by any workflow on any branch of a
+  selected repository. This is also why the caller runs on `push` and not on `pull_request`
+  `closed`: a `pull_request` run's `GITHUB_REF` is `refs/pull/<n>/merge`, which a
+  default-branch policy refuses, and admitting `refs/pull/*/merge` would admit every PR.
 - **Here,** the dispatch is an ordinary `workflow_dispatch`: `only` is checked against fleet
   discovery as it always was (an unknown name fails the run before any token is minted), and the
   run tags, releases and opens the next release PR for that one repository.
@@ -267,7 +286,7 @@ to fleet repositories, within what its `main` workflow does. See the threat mode
 
 **Cutting by hand (optional).** `scripts/cut-release.sh` makes the same `github-release` call with
 your own `gh` login instead of the App's token. Nothing requires it. Reach for it when the App
-lane is unavailable (the key is revoked, or the `bots` environment is not approved), when a run
+lane is unavailable (the key is revoked, or the `bots` environment refuses the run), when a run
 failed for that repository, or when the merged release PR lacks `autorelease: pending` and you
 would rather the script add it than add it yourself. A tag cut by hand and a tag the App makes
 are the same tag; whichever runs first wins, and the other finds nothing to release.
@@ -486,9 +505,11 @@ repository changes. Removing the topic, or archiving the repository, takes it ou
   own `release-please.yml` is skipped with a warning until that workflow is retired.
   The `tap-release-please` App is installed on all repositories, so there is no installation step.
 - **Release on merge:** copy `templates/release-trigger.yml` to
-  `.github/workflows/release-trigger.yml`, and add the repository to the selected repositories of
-  the org secret `TAP_RELEASE_TRIGGER_PRIVATE_KEY` and the org variable
-  `TAP_RELEASE_TRIGGER_CLIENT_ID`. Without either it is released by the hourly run as before.
+  `.github/workflows/release-trigger.yml`, and give the repository its `release-trigger`
+  environment: `scripts/provision-release-trigger.sh --key-file <pem> --client-id <id> --repo
+  <name> --yes` (the key comes from the App's settings: generate a new key pair if the old one was
+  deleted, and re-run the script over the whole fleet). Without either it is released by the
+  hourly run as before.
 
 ## Before the first run
 
@@ -508,15 +529,31 @@ repository changes. Removing the topic, or archiving the repository, takes it ou
   `gh api 'users/tap-release-please[bot]' --jq .id`, is the `BOT_ID` in the workflow and the id
   a repository's bot-author checks need. Delete the downloaded `.pem`. Then check the rulesets
   listed under "Threat model".
-- **Release on merge:** create the `tap-release-trigger` GitHub App in the org (webhook off;
-  repository permission Actions: Read and write, Metadata: Read-only, nothing else; no
-  organisation or account permissions; "Only on this account"), install it on **only select
-  repositories: org-bots**, generate a key pair, and store it as the **organisation** secret
-  `TAP_RELEASE_TRIGGER_PRIVATE_KEY` with repository access "Selected repositories": the fleet
-  (`scripts/discover_fleet.py`) and tap if tap ever carries the caller, never org-bots. The
-  App's client ID is the organisation variable `TAP_RELEASE_TRIGGER_CLIENT_ID`, same selection.
-  Delete the downloaded `.pem`. A repository that is not selected fails at the caller's token
-  mint, visibly, and is still released by the hourly run.
+- **Release on merge:**
+  1. Create the `tap-release-trigger` GitHub App in the org: webhook off; repository permission
+     Actions: Read and write, Metadata: Read-only, nothing else; no organisation or account
+     permissions; "Only on this account".
+  2. Install it on **Only select repositories: org-bots**, and nothing else.
+  3. Generate a key pair (Credentials, Key pairs) and note the App's client ID (`Iv...`).
+  4. Dry run, then apply, with your own `gh` login (admin on the fleet repositories):
+
+     ```sh
+     scripts/provision-release-trigger.sh --key-file ~/Downloads/<app>.private-key.pem --client-id Iv...
+     scripts/provision-release-trigger.sh --key-file ~/Downloads/<app>.private-key.pem --client-id Iv... --yes
+     ```
+
+     In every discovered fleet repository it creates the `release-trigger` environment (no
+     reviewers, no wait), sets its deployment branch policy to the default branch only and
+     removes any other pattern, stores the key as the environment secret
+     `TAP_RELEASE_TRIGGER_PRIVATE_KEY` (read from the file by `gh secret set`, never printed)
+     and the client ID as the environment variable `TAP_RELEASE_TRIGGER_CLIENT_ID`, then reads
+     the policy back. It is idempotent: run it again for a new repository (`--repo <name>`) or a
+     rotated key.
+  5. Delete the downloaded `.pem`. No org secret and no org variable is created; org-bots holds
+     no copy of this key.
+
+  A repository without the environment fails at the caller's job, visibly, and is still released
+  by the hourly run.
 
 ## The earlier Apps
 
