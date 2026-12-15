@@ -39,13 +39,18 @@
 # released once it has release-please-config.json and .release-please-manifest.json at its
 # root; until then this job skips it with a notice (see "not configured" below).
 name: release-please
+run-name: release-please (${{ inputs.only || 'fleet' }}, ${{ github.event_name }}, by ${{ github.actor }})
 
 on:
-  # Hourly, over the whole fleet in one run: tap and every discovered repository, so a merged
-  # release PR is tagged within the hour. A scheduled run has no inputs: `only` falls back to
-  # `fleet` below.
+  # Hourly, over the whole fleet in one run: tap and every discovered repository. A scheduled run
+  # has no inputs: `only` falls back to `fleet` below. GitHub delays scheduled runs under load and
+  # can drop them, so this is the BACKSTOP, not the way a merged release PR gets tagged promptly.
   schedule:
     - cron: "23 * * * *"   # hourly
+  # By hand, or on a release PR's merge: a fleet repository's caller workflow
+  # (templates/release-trigger.yml) dispatches this workflow on `main` with `only=<its own name>`,
+  # as the `tap-release-trigger` App, whose token can do nothing but Actions on this repository
+  # (README, "Release on merge"). The name is checked against discovery below whoever sends it.
   workflow_dispatch:
     inputs:
       only:
@@ -56,9 +61,17 @@ on:
 
 permissions: {}
 
+# One run at a time, so two runs never race on one repository's tag or release branch. Runs that
+# arrive while one is running WAIT, in arrival order, and none is dropped: `queue: max` keeps up to
+# 100 runs pending in the group. Without it GitHub keeps only ONE pending run and cancels the
+# older pending run when a newer one joins, so in a burst of merged release PRs every dispatch but
+# the first and the last would be cancelled and those repositories would wait for the backstop.
+# `cancel-in-progress` must stay false: GitHub refuses `queue: max` with it true, and a run in
+# progress must never be cut off between a tag and its release.
 concurrency:
   group: release-please
   cancel-in-progress: false
+  queue: max
 
 jobs:
   discover:
