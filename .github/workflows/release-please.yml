@@ -47,10 +47,9 @@ on:
   # can drop them, so this is the BACKSTOP, not the way a merged release PR gets tagged promptly.
   schedule:
     - cron: "23 * * * *"   # hourly
-  # By hand, or on a release PR's merge: a fleet repository's caller workflow
-  # (templates/release-trigger.yml) dispatches this workflow on `main` with `only=<its own name>`,
-  # as the `tap-release-trigger` App, whose token can do nothing but Actions on this repository
-  # (README, "Release on merge"). The name is checked against discovery below whoever sends it.
+  # By hand: after a release PR merges, a maintainer or an atc session dispatches this workflow
+  # with `only=<that repository>` (README, "Cutting a release"). The name is checked against
+  # discovery below whoever sends it.
   workflow_dispatch:
     inputs:
       only:
@@ -64,8 +63,8 @@ permissions: {}
 # One run at a time, so two runs never race on one repository's tag or release branch. Runs that
 # arrive while one is running WAIT, in arrival order, and none is dropped: `queue: max` keeps up to
 # 100 runs pending in the group. Without it GitHub keeps only ONE pending run and cancels the
-# older pending run when a newer one joins, so in a burst of merged release PRs every dispatch but
-# the first and the last would be cancelled and those repositories would wait for the backstop.
+# older pending run when a newer one joins, so in a burst of dispatches every one but the first
+# and the last would be cancelled and those repositories would wait for the backstop.
 # `cancel-in-progress` must stay false: GitHub refuses `queue: max` with it true, and a run in
 # progress must never be cut off between a tag and its release.
 concurrency:
