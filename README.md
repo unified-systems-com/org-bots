@@ -130,7 +130,7 @@ There are two here: the private keys of the release-please and Renovate Apps.
 | --- | --- | --- |
 | `TAP_RELEASE_PLEASE_PRIVATE_KEY` | the `bots` environment of this repository | mints installation tokens for the `tap-release-please` App, which is installed on all repositories in the org; each run's token names only that run's repositories: `contents: write` (branches, tags, releases) and `pull-requests: write`; no `workflows` permission, no administration |
 | `TAP_RENOVATE_PRIVATE_KEY` | the `bots` environment of this repository | mints installation tokens for the `tap-renovate` App, which is installed on all repositories in the org; each run's token names only that run's repositories: `contents: write`, `pull-requests: write`, `workflows: write` and `vulnerability-alerts: read`; no administration |
-| `TAP_RELEASE_TRIGGER_PRIVATE_KEY` | an org secret visible to tap and the fleet repositories only (not this one) | writes nothing: mints tokens for the `tap-release-trigger` App, installed on THIS repository only, with Actions: write and nothing else (see "What a stolen App key gets") |
+| `TAP_RELEASE_TRIGGER_PRIVATE_KEY` | an org secret visible to the fleet repositories only (not this one) | nothing directly: mints tokens for the `tap-release-trigger` App, installed on THIS repository only, with Actions: write and nothing else. It can make the bots above run on demand, and so write what they write (see "What a stolen App key gets") |
 | The maintainer's `gh` login | the maintainer's machine | whatever the maintainer can; used by `cut-release.sh` and `run-as-maintainer.sh` for tap |
 | `FORK_BOT_TOKEN` | retired: delete it from the `bots` environment once the App pilot has run clean | the suspended fork bot's own forks |
 
@@ -153,13 +153,42 @@ installed on, until the key is deleted in the App's settings. The release-please
 branches, open PRs, and create tags and releases there. The Renovate key: push branches and open
 PRs, and, because it holds `workflows: write`, put a change to a workflow file on a branch (not
 on `main`). Neither gets `main` or a merge, if the rulesets below hold. The release-trigger key
-(readable by any workflow that can be pushed to a fleet repository) gets Actions: write on this
-repository only: it can start runs here on `main`'s workflows (which validate their inputs) or
-on a branch here (which only a code owner's push can create, and which the `bots` environment
-refuses), cancel, re-run or approve runs, delete runs, their logs, artifacts and caches, and
-disable a workflow. The worst of it is a stalled or blinded bot lane (runs cancelled, the hourly
-workflow disabled, logs deleted), not a write anywhere; GitHub's audit log still records each
-call. Revoke it the same way. Revoke: App settings, Credentials, Key pairs: delete the key, generate a new one, and
+(readable by any workflow that can be pushed to a selected fleet repository) gets Actions: write
+on this repository only. That is everything GitHub lists under "Repository permissions for
+Actions", and it reaches further than dispatching one workflow:
+
+- **Start the write-capable bots.** It can dispatch any workflow here on `main`: `release-please.yml`
+  (`only`, checked against fleet discovery), `renovate.yml` (`only`, the same check, and
+  `logLevel`, a choice of `info` or `debug`), `boot-records-check.yml` and
+  `fleet-conformance.yml` (no inputs). A dispatched release-please or Renovate run holds its App's
+  write token, so the key can cause tags, releases, branches and PRs in fleet repositories. It
+  cannot choose what they are: the run does what the reviewed `main` workflow and config would do
+  on the next scheduled run, early. `debug` makes Renovate's log (public, since this repository
+  is) more verbose.
+- **Re-run old runs.** A re-run uses the workflow file of the run's own commit, so it can run an
+  older, once-reviewed `main` version of a bot workflow with today's key. A workflow fix that
+  narrows what a bot does is not complete until the old runs it fixes are past re-running (GitHub
+  allows a re-run for 30 days) or deleted.
+- **Approve runs.** It can approve a waiting fork PR run here. The only `pull_request` workflow is
+  the unprivileged AI-review capture; approving it lets `ai-review.yml` spend model quota on that
+  PR and post its advisory comment.
+- **Cancel, delete, disable.** Cancel runs, delete runs, their logs, artifacts and caches, and
+  enable or disable a workflow: a stalled or blinded bot lane. GitHub's audit log still records
+  each call.
+- **Set the OIDC subject template.** No workflow here requests an OIDC token (none grants
+  `id-token: write`; checked 2026-12-15, and the repository uses the default subject), so a
+  changed template affects no token issued today. If a workflow here ever gains
+  `id-token: write` for a cloud trust, this permission lets the key holder change the subject that
+  trust matches on, and the trust must then pin an immutable claim (`repository_id`,
+  `job_workflow_ref`), not only the subject.
+
+It can also dispatch a workflow on another existing branch here (a PR or Dependabot branch). That
+runs the branch's own copy of the workflow, which only someone with push access here (or
+Dependabot) wrote, and the `bots` environment admits `main` only, so no App key reaches it. The
+org secrets this repository sees (`OPENAI_API_KEY`, `XAI_API_KEY`) are used only by
+`ai-review.yml`, which runs on `workflow_run` and cannot be dispatched. It cannot push, tag
+or open a PR itself, create a branch, read a secret or variable, or reach any repository but this
+one. Revoke it the same way. Revoke: App settings, Credentials, Key pairs: delete the key, generate a new one, and
 replace the secret.
 
 **What the rulesets must keep true** (the App relies on them; recheck after changing a ruleset):
@@ -231,11 +260,10 @@ GitHub App installation access token or a personal access token instead of `GITH
 | a fine-grained PAT, org-bots only, Actions: write | Actions: write | Works, but is tied to a person and expires; an App is not and its tokens last an hour |
 
 GitHub has no permission narrower than Actions: write on a repository, so the App can do more
-than dispatch this one workflow, on this one repository: dispatch any workflow here (on a branch
-here; the `bots` environment still admits `main` only), cancel, re-run or approve runs, delete
-runs, logs, artifacts and caches, enable or disable a workflow, and set the OIDC subject
-template (GitHub's App permission table, "Repository permissions for Actions"). It cannot push,
-tag, read a secret or variable, or reach any other repository. See the threat model.
+than dispatch this one workflow: it can start, re-run, approve, cancel or delete runs of any
+workflow here, disable one, and set the OIDC subject template (GitHub's App permission table,
+"Repository permissions for Actions"). Starting or re-running a bot's run makes that bot write
+to fleet repositories, within what its `main` workflow does. See the threat model for each.
 
 **Cutting by hand (optional).** `scripts/cut-release.sh` makes the same `github-release` call with
 your own `gh` login instead of the App's token. Nothing requires it. Reach for it when the App
