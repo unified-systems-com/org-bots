@@ -13,8 +13,10 @@ credential here that can write to org repositories, scoped per run as described 
 The repository is **public** (since 2026-09-28). Nothing here is secret, and the controls are
 designed to hold with the design known, not to depend on it being hidden. Merges to `main` need
 one approving review from a code owner other than the author, including of the latest push (the
-org ruleset `org-bots-two-person`, no bypass), and every run of the `bots` environment, which
-holds the bot's token, needs criticalsec's approval with admin bypass off. No workflow here runs
+org ruleset `org-bots-two-person`, no bypass), and the `bots` environment, which holds the bots'
+keys, admits runs from `main` only, with no required reviewer and admin bypass off (its one
+protection rule is that deployment branch policy; checked 2026-12-15). A run reaches the keys
+only from a workflow already merged to `main`. No workflow here runs
 on `pull_request`, so a fork's PR can trigger only GitHub's read-only CodeQL scan.
 
 ## What is in it
@@ -173,21 +175,32 @@ The tag is the one write a human does not make by hand for a fleet repository.
 
 ## Cutting a release
 
-**Any repository, tap included:** review and merge its release PR. That is the whole human step.
-The next release-please run that covers the repository tags the merge commit and publishes the
-GitHub Release, which starts the repository's tag-push workflows (`release-sbom.yml`). To do it now
-instead of waiting for the next hourly run:
+**Any repository, tap included:** review and merge its release PR, then start the release. The
+release-please run that covers the repository tags the merge commit and publishes the GitHub
+Release, which starts the repository's tag-push workflows (`release-sbom.yml`). After a release
+PR merges, the maintainer or an atc session dispatches that run for the one repository:
 
 ```sh
 gh workflow run release-please.yml -R unified-systems-com/org-bots -f only=github-core-tap
 ```
 
-The hourly schedule is GitHub's, and it is best-effort: a scheduled run can start late or be
-skipped, sometimes for hours. A dispatch is the usual way to hurry one.
+The hourly run is the backstop, not the way a merge gets tagged promptly. The schedule is
+GitHub's, and it is best-effort: "The `schedule` event can be delayed during periods of high loads
+... some queued jobs may be dropped" (GitHub's events reference). From 2026-11-26 to 2026-12-15
+it started 40 times, not ~460, so a merged release PR can wait hours for it.
+
+Dispatches never drop one another. Runs are serialised in the `release-please` group with
+`queue: max`: a run that arrives while another runs waits, in arrival order, up to 100 pending.
+Without it, GitHub keeps one pending run and cancels the older pending one when a newer one
+arrives, so of three quick dispatches the middle one would be lost. `cancel-in-progress` stays
+false (GitHub refuses `queue: max` with it true).
+
+tap needs no dispatch to be tagged: it tags itself (`skip-github-release`; its
+`publish-release-tags.yml` runs on the merge).
 
 **Cutting by hand (optional).** `scripts/cut-release.sh` makes the same `github-release` call with
 your own `gh` login instead of the App's token. Nothing requires it. Reach for it when the App
-lane is unavailable (the key is revoked, or the `bots` environment is not approved), when a run
+lane is unavailable (the key is revoked, or the `bots` environment refuses the run), when a run
 failed for that repository, or when the merged release PR lacks `autorelease: pending` and you
 would rather the script add it than add it yourself. A tag cut by hand and a tag the App makes
 are the same tag; whichever runs first wins, and the other finds nothing to release.
