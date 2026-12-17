@@ -320,6 +320,82 @@ class PresetTapFloorTest(unittest.TestCase):
         self.assertFalse(any(r.get("automerge") for _, r in self.floor_rules()))
 
 
+# The reusable-workflow rules of renovate/preset.js. Calls into tap's reusable workflows are
+# pinned to the plugin's TAP floor release and moved by hand with the floor (Q187, 2026-12-16):
+# no manager updates them. Calls into unified-ai-review follow the head of its main.
+@unittest.skipUnless(NODE, "node is not on PATH")
+class PresetReusableWorkflowTest(unittest.TestCase):
+    rules: list[dict[str, object]]
+    managers: list[dict[str, object]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        out = GlobalJsTest().load({"fleet": ["dcom-tap"]})
+        cls.rules = out["rules"]  # type: ignore[assignment]
+        cls.managers = out["managers"]  # type: ignore[assignment]
+
+    def merged(self, manager: str, datasource: str, dep_name: str) -> dict[str, object]:
+        """Later rules win, as in Renovate, for a dependency no file-, type- or update-scoped rule selects."""
+        cfg: dict[str, object] = {}
+        for rule in self.rules:
+            if "matchManagers" in rule and manager not in rule["matchManagers"]:  # type: ignore[operator]
+                continue
+            if "matchDatasources" in rule and datasource not in rule["matchDatasources"]:  # type: ignore[operator]
+                continue
+            if "matchDepNames" in rule and dep_name not in rule["matchDepNames"]:  # type: ignore[operator]
+                continue
+            if "matchPackageNames" in rule and dep_name not in rule["matchPackageNames"]:  # type: ignore[operator]
+                continue
+            if set(rule) & {"matchFileNames", "matchDepTypes", "matchUpdateTypes"}:
+                continue
+            cfg.update({k: v for k, v in rule.items() if not k.startswith("match")})
+        return cfg
+
+    def workflow_manager(self) -> dict[str, object]:
+        found = [m for m in self.managers if m.get("datasourceTemplate") == "git-refs"]
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+    def test_tap_workflow_pins_are_not_updated(self) -> None:
+        cfg = self.merged("custom.regex", "git-refs", "unified-systems-com/tap")
+        self.assertIs(cfg.get("enabled"), False, cfg)
+        self.assertNotIn("pinDigests", cfg)
+
+    def test_unified_ai_review_follows_its_main(self) -> None:
+        cfg = self.merged("custom.regex", "git-refs", "unified-systems-com/unified-ai-review")
+        self.assertNotIn("enabled", cfg)
+        self.assertIs(cfg.get("pinDigests"), True)
+        self.assertEqual(cfg.get("groupName"), "unified-ai-review reusable workflows")
+        self.assertFalse(cfg.get("automerge"))
+
+    def test_the_tap_floor_stays_on(self) -> None:
+        # Same depName, different dependency: the requires_tap manager's minor releases still move.
+        cfg = self.merged("custom.regex", "github-releases", "unified-systems-com/tap")
+        self.assertNotIn("enabled", cfg)
+        self.assertEqual(cfg.get("groupName"), "plugin pins (boot records)")
+
+    def test_github_actions_manager_owns_neither(self) -> None:
+        (rule,) = [r for r in self.rules if r.get("matchManagers") == ["github-actions"] and r.get("enabled") is False]
+        self.assertEqual(rule["matchDepTypes"], ["workflow"])
+        self.assertEqual(sorted(rule["matchPackageNames"]),  # type: ignore[arg-type]
+                         ["unified-systems-com/tap", "unified-systems-com/unified-ai-review"])
+
+    def test_the_manager_still_extracts_both(self) -> None:
+        # Extraction is unchanged; the package rules decide which of the two is updated.
+        (pattern,) = self.workflow_manager()["matchStrings"]  # type: ignore[misc]
+        regex = re.compile(pattern.replace("(?<", "(?P<"))
+        sha = "a2ed6c6a1fb2dd623dc4b9db98be9eb0a1095b67"
+        cases = {
+            f"    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@{sha} # v0.8.0\n": ("tap", sha),
+            "    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@main\n": ("tap", None),
+            f"    uses: unified-systems-com/unified-ai-review/.github/workflows/review.yml@{sha}\n":
+                ("unified-ai-review", sha),
+            "    uses: unified-systems-com/other/.github/workflows/x.yml@main\n": None,
+        }
+        for text, want in cases.items():
+            found = regex.search(text)
+            self.assertEqual((found.group("repo"), found.group("currentDigest")) if found else None, want, text)
+
 
 if __name__ == "__main__":
     unittest.main()

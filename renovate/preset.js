@@ -148,12 +148,14 @@ module.exports = {
       },
     },
     {
-      // Reusable-workflow pins into tap and unified-ai-review belong to the custom manager
-      // below. The built-in github-actions manager also extracts them: it skips a bare or
-      // dated-comment pin (unversioned-reference) but tracks a `@<sha> # main` pin through
-      // github-digest, which would open a second PR editing the same line. Off here, so
-      // each pin has one owner. RE2, which Renovate compiles matchStrings with, has no
-      // lookahead, so a matchStrings negative case cannot express this.
+      // Reusable-workflow pins into unified-ai-review belong to the custom manager below, and
+      // pins into tap belong to no manager (the rule after next). The built-in github-actions
+      // manager also extracts both: it skips a bare or dated-comment pin
+      // (unversioned-reference) but tracks a `@<sha> # main` pin through github-digest, which
+      // would open a second PR editing the same line, and it reads a `@<sha> # v0.8.0` pin as
+      // version v0.8.0 and would offer tap's next tag. Off here for both, so each pin has at
+      // most one owner. RE2, which Renovate compiles matchStrings with, has no lookahead, so a
+      // matchStrings negative case cannot express this.
       matchManagers: ["github-actions"],
       matchDepTypes: ["workflow"],
       matchPackageNames: ["unified-systems-com/tap", "unified-systems-com/unified-ai-review"],
@@ -163,23 +165,42 @@ module.exports = {
       // A reusable-workflow call on the branch itself (`...yml@main`) has no digest yet. The
       // custom manager below extracts it with currentValue `main` and no currentDigest, and
       // pinDigests turns that into a pinDigest update to the head of main, so the call is
-      // pinned by the same PR that later keeps it current.
+      // pinned by the same PR that later keeps it current. unified-ai-review only: tap's
+      // calls are not tracked at all (next rule).
       matchManagers: ["custom.regex"],
       matchDatasources: ["git-refs"],
-      matchDepNames: ["unified-systems-com/tap", "unified-systems-com/unified-ai-review"],
+      matchDepNames: ["unified-systems-com/unified-ai-review"],
       pinDigests: true,
     },
     {
-      // Later rules win: these replace the boot-record groupName above for the
-      // reusable-workflow pins, one PR per upstream repository. The package rules run
-      // again after the update-type config is merged, so they also replace pinDigest's
-      // default "Pin Dependencies" group.
+      // Calls into tap's reusable workflows (plugin-ci.yml, the nightly, plugin-release-sbom.yml)
+      // are pinned to the commit of the plugin's TAP floor release (`@<sha> # v0.8.0`), and
+      // moved by hand. That is the floor rule set out with the `requires_tap` rules below
+      // (coley Q17a/Q19, 2026-11-20): the floor is the baseline a plugin is proved on, it moves
+      // only when TAP's minor does, and the fleet is cut over together. The workflow a
+      // plugin's checks run is part of that baseline, so it moves with the floor, not with
+      // tap's main. Followed through git-refs, every tap merge offered each plugin a PR moving
+      // its pin to an untagged main commit, under a `# vX.Y.Z` comment that no longer told the
+      // truth (2026-12: six such PRs to tap 8cfafca, all closed by hand). Off (Q187, 2026-12-16).
+      //
+      // Off for `@main` calls too: a plugin that calls tap at `@main` is outside the floor rule
+      // and gets no pin PR from here; it is pinned by hand to its floor's tag commit. (On
+      // 2026-12-16 no repository with the tap-plugin topic called tap at `@main`.)
+      //
+      // This is the git-refs dependency only. The `requires_tap` manager (github-releases,
+      // below) shares the depName unified-systems-com/tap but is a different dependency: it
+      // reads the manifest's floor and offers tap's next minor RELEASE, a tag, riding with the
+      // boot-record pins in one PR. It stays on; that PR is where the fleet's floor moves.
       matchManagers: ["custom.regex"],
       matchDatasources: ["git-refs"],
       matchDepNames: ["unified-systems-com/tap"],
-      groupName: "tap reusable workflows",
+      enabled: false,
     },
     {
+      // Later rules win: this replaces the boot-record groupName above for the
+      // unified-ai-review reusable-workflow pins, which follow the head of its main, in one PR.
+      // The package rules run again after the update-type config is merged, so it also
+      // replaces pinDigest's default "Pin Dependencies" group.
       matchManagers: ["custom.regex"],
       matchDatasources: ["git-refs"],
       matchDepNames: ["unified-systems-com/unified-ai-review"],
@@ -234,7 +255,9 @@ module.exports = {
       versioningTemplate: "semver",
     },
     // Reusable-workflow calls (`uses: unified-systems-com/tap/.github/workflows/<f>.yml@<ref>`,
-    // and the same into unified-ai-review) follow the head of that repository's `main`.
+    // and the same into unified-ai-review). The manager extracts both; only unified-ai-review's
+    // are updated, to the head of its `main`. tap's are switched off by a package rule above:
+    // they are pinned to the plugin's TAP floor release and moved by hand with it.
     // The ref is either a pin, a bare 40-character SHA (any trailing comment is optional and
     // never read), or the branch `main` itself, which the pinDigests rule above pins.
     //
