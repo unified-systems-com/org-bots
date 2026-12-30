@@ -17,7 +17,8 @@ without a new one):
      "chore(deps): lock file maintenance" exists, or `uv.lock` on tap's `main` has a commit
      within the last 7 days.
   3. No lingering branch. No `renovate/*` branch in tap is left without an open pull request
-     (its pull request merged or closed, or it never had one).
+     of its own (its pull request merged or closed, or it never had one). A pull request from
+     a fork does not count, whatever its branch is called.
   4. Plugins. Every repository in the fleet (scripts/discover_fleet.py, the list Renovate runs
      on; tap is check 2's) has a pull request by the Renovate App created or updated within
      the last 14 days.
@@ -109,6 +110,9 @@ class GitHub:
         self._token = token
 
     def _request(self, method: str, url: str, body: Any = None) -> tuple[Any, str]:
+        # Every call goes to the GitHub API over https and nowhere else, whatever built the URL.
+        if not url.startswith(API + "/"):
+            raise WatchdogError("refusing a request outside https://api.github.com/")
         data = None if body is None else json.dumps(body).encode("utf-8")
         req = urllib.request.Request(url, data=data, method=method, headers={
             "Accept": "application/vnd.github+json",
@@ -120,7 +124,8 @@ class GitHub:
             req.add_header("Authorization", f"Bearer {self._token}")
         what = f"{method} {url.removeprefix(API)}"
         try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:  # noqa: S310 (fixed https host)
+            # nosec B310: the URL was checked above to start with https://api.github.com/.
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SECONDS) as resp:  # noqa: S310  # nosec B310
                 return json.load(resp), resp.headers.get("Link", "")
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -190,6 +195,22 @@ def window_text(hours: int) -> str:
     return f"{hours} hours"
 
 
+def own_head(pr: dict[str, Any]) -> str:
+    """The branch a pull request comes from when that branch is in tap itself, else "". A pull
+    request from a fork can carry any branch name, so it never stands for one of tap's."""
+    head = pr.get("head")
+    repo = head.get("repo") if isinstance(head, dict) else None
+    full_name = repo.get("full_name") if isinstance(repo, dict) else None
+    ref = head.get("ref") if isinstance(head, dict) else None
+    if not isinstance(full_name, str) or not isinstance(ref, str):
+        return ""
+    return ref if full_name.lower() == f"{ORG}/{TAP}".lower() else ""
+
+
+def open_own_heads(prs: list[dict[str, Any]]) -> set[str]:
+    return {own_head(pr) for pr in prs if pr.get("state") == "open"} - {""}
+
+
 def _login(item: dict[str, Any]) -> str:
     user = item.get("user")
     login = user.get("login") if isinstance(user, dict) else None
@@ -241,16 +262,13 @@ def check_produced(open_prs: list[dict[str, Any]], lock_commit: dict[str, Any] |
 def check_lingering(branches: list[str], open_prs: list[dict[str, Any]], prs_by_branch: dict[str, list[dict[str, Any]]]) -> list[str]:
     """Check 3. `branches` are tap's renovate/* branch names; `prs_by_branch` holds every pull
     request (any state) of each branch that has no open one."""
-    open_heads = set()
-    for pr in open_prs:
-        head = pr.get("head")
-        if isinstance(head, dict) and isinstance(head.get("ref"), str):
-            open_heads.add(head["ref"])
+    open_heads = open_own_heads(open_prs)
     out = []
     for branch in sorted(branches):
         if branch in open_heads:
             continue
-        prs = prs_by_branch.get(branch, [])
+        # Only tap's own pull requests of this branch: a fork's neither covers it nor explains it.
+        prs = [pr for pr in prs_by_branch.get(branch, []) if own_head(pr) == branch]
         if any(pr.get("state") == "open" for pr in prs):
             continue
         if prs:
@@ -336,7 +354,7 @@ class Verdict:
 
 def run_checks(gh: GitHub, fleet: tuple[str, ...], now: datetime, check2_hours: int) -> Verdict:
     open_prs = read_open_prs(gh, TAP)
-    open_heads = {pr["head"]["ref"] for pr in open_prs if isinstance(pr.get("head"), dict) and isinstance(pr["head"].get("ref"), str)}
+    open_heads = open_own_heads(open_prs)
     branches = read_branches(gh)
     prs_by_branch = {b: read_branch_prs(gh, b) for b in branches if b not in open_heads}
     results = {

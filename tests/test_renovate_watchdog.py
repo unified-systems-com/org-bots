@@ -32,8 +32,8 @@ def run(conclusion: str = "success", **age: float) -> dict[str, Any]:
 
 
 def pr(number: int, *, login: str = wd.BOT, title: str = "chore(deps): bump x", ref: str = "renovate/x",
-       state: str = "open", merged: bool = False, **age: float) -> dict[str, Any]:
-    return {"number": number, "user": {"login": login}, "title": title, "head": {"ref": ref}, "state": state,
+       state: str = "open", merged: bool = False, repo: str = "unified-systems-com/tap", **age: float) -> dict[str, Any]:
+    return {"number": number, "user": {"login": login}, "title": title, "head": {"ref": ref, "repo": {"full_name": repo}}, "state": state,
             "merged_at": ago(hours=1) if merged else None, "updated_at": ago(**(age or {"hours": 1}))}
 
 
@@ -205,6 +205,23 @@ class LingeringTest(unittest.TestCase):
     def test_reopened_pr_found_in_the_branch_lookup_passes(self) -> None:
         self.assertEqual(wd.check_lingering(["renovate/x"], [], {"renovate/x": [pr(3, state="closed"), pr(4)]}), [])
 
+    def test_a_fork_pr_with_the_same_branch_name_does_not_cover_the_branch(self) -> None:
+        fork = pr(9, login="someone", repo="someone/tap")
+        merged = pr(3, state="closed", merged=True)
+        self.assertEqual(wd.check_lingering(["renovate/x"], [fork], {"renovate/x": [merged]}),
+                         ["`renovate/x` in tap still exists and its pull request is not open (#3 merged)."])
+        self.assertEqual(wd.check_lingering(["renovate/x"], [], {"renovate/x": [fork, merged]}),
+                         ["`renovate/x` in tap still exists and its pull request is not open (#3 merged)."])
+        self.assertEqual(wd.check_lingering(["renovate/x"], [fork], {}), ["`renovate/x` in tap exists and has no pull request."])
+
+    def test_a_pr_whose_fork_was_deleted_does_not_cover_the_branch(self) -> None:
+        gone = pr(9)
+        gone["head"]["repo"] = None
+        self.assertEqual(len(wd.check_lingering(["renovate/x"], [gone], {})), 1)
+
+    def test_owner_case_does_not_matter(self) -> None:
+        self.assertEqual(wd.check_lingering(["renovate/x"], [pr(1, repo="Unified-Systems-Com/TAP")], {}), [])
+
     def test_no_branches_passes(self) -> None:
         self.assertEqual(wd.check_lingering([], [], {}), [])
 
@@ -258,6 +275,15 @@ class RunChecksTest(unittest.TestCase):
     def test_healthy(self) -> None:
         verdict = wd.run_checks(FakeGitHub(healthy_routes()), FLEET, NOW, 168)  # type: ignore[arg-type]
         self.assertTrue(verdict.ok)
+
+    def test_a_fork_pr_does_not_hide_a_lingering_branch(self) -> None:
+        routes = healthy_routes(**{
+            f"{BASE}/tap/pulls?state=open": [pr(1, title=wd.LOCK_PR_TITLE, ref="renovate/other"),
+                                             pr(9, login="someone", ref="renovate/lock-file-maintenance", repo="someone/tap")],
+            f"{BASE}/tap/pulls?state=all": [pr(3, ref="renovate/lock-file-maintenance", state="closed", merged=True)],
+        })
+        verdict = wd.run_checks(FakeGitHub(routes), FLEET, NOW, 168)  # type: ignore[arg-type]
+        self.assertEqual(sorted(verdict.failed), [3])
 
     def test_everything_wrong(self) -> None:
         routes = healthy_routes(**{
@@ -391,6 +417,16 @@ class MainTest(unittest.TestCase):
         code, out = self.run_main(FakeGitHub(routes), {"GITHUB_EVENT_NAME": "workflow_dispatch", "CHECK2_WINDOW_HOURS": "1"})
         self.assertEqual(code, 0)
         self.assertIn("check 2 (Produced (tap)): FAILED", out)
+
+
+class RequestTest(unittest.TestCase):
+    def test_a_url_off_the_api_is_refused_before_any_network_call(self) -> None:
+        gh = wd.GitHub("t")
+        with mock.patch.object(wd.urllib.request, "urlopen") as opened:
+            for url in ("file:///etc/passwd", "http://api.github.com/x", "https://api.github.com.example.invalid/x", "https://api.github.com"):
+                with self.assertRaises(wd.WatchdogError):
+                    gh._request("GET", url)
+            opened.assert_not_called()
 
 
 class LinkTest(unittest.TestCase):
