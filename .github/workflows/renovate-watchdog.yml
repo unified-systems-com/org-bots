@@ -1,0 +1,66 @@
+# Renovate watchdog: every day, after the nightly Renovate run, check that Renovate is still
+# PRODUCING, and say so in one issue here when it is not. No model, plain GitHub API reads.
+#
+# Why this exists. Renovate's lock file maintenance for tap froze twice (2026-08-15 to 09-19 and
+# 2026-12-03 to 12-29) while the scheduled `renovate` run stayed green: the cause was a leftover
+# branch of a merged pull request, and nobody notices a pull request that never arrives. A green
+# run is not evidence that Renovate works, so this looks at what it produced.
+#
+# What it checks (scripts/renovate_watchdog.py holds the rules and the numbers, which are the
+# owner's ruling of 2026-12-29):
+#   1. the last scheduled `renovate` run succeeded and started within 26 hours;
+#   2. tap has an open lock file maintenance pull request, or `uv.lock` on main changed within
+#      7 days;
+#   3. tap has no `renovate/*` branch left without an open pull request;
+#   4. every fleet repository had a Renovate pull request created or updated within 14 days.
+#
+# What it writes: ONE issue in this repository, labelled `renovate-watchdog`, opened on the first
+# failing day, its text replaced in place on each later one, and closed by the first run where
+# every check passes. A run that reached a verdict and recorded it is green whatever the verdict:
+# the issue is the signal. The run is red only when the watchdog itself could not read or write,
+# so a red run here always means "the watchdog is blind", never "Renovate is quiet".
+#
+# Credential: the workflow's own GITHUB_TOKEN. tap and the fleet are public, so reading them
+# needs no grant; the token's only write is `issues` on this repository, and a GITHUB_TOKEN
+# cannot write to any other. Nothing here uses the `bots` environment or the App key.
+name: renovate-watchdog
+
+on:
+  schedule:
+    # 20:00 UTC daily: the 07:15 Renovate cron starts in practice between 13:00 and 18:00 UTC.
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      check2_window_hours:
+        description: "TEST ONLY: check 2's uv.lock window in hours (the schedule always uses 168, 7 days)."
+        required: false
+        default: "168"
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: renovate-watchdog
+  cancel-in-progress: false
+
+jobs:
+  watchdog:
+    name: is Renovate still producing
+    runs-on: ubuntu-latest
+    # The owner's ruling (2026-12-30). A run that hits it goes red: no verdict that day.
+    timeout-minutes: 10
+    permissions:
+      contents: read   # check out this repository (the script)
+      actions: read    # list the `renovate` workflow's runs
+      issues: write    # the one watchdog issue and its label, in this repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Check Renovate and record the verdict
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Read by the script only when the event is workflow_dispatch.
+          CHECK2_WINDOW_HOURS: ${{ inputs.check2_window_hours }}
+        run: python3 -I scripts/renovate_watchdog.py
