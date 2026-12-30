@@ -183,6 +183,12 @@ class WindowTest(unittest.TestCase):
             with self.assertRaises(wd.WatchdogError):
                 wd.check2_window({"GITHUB_EVENT_NAME": "workflow_dispatch", "CHECK2_WINDOW_HOURS": bad})
 
+    def test_dispatch_cannot_widen_the_window(self) -> None:
+        self.assertEqual(wd.check2_window({"GITHUB_EVENT_NAME": "workflow_dispatch", "CHECK2_WINDOW_HOURS": "168"}), 168)
+        for wider in ("169", "999999"):
+            with self.assertRaises(wd.WatchdogError):
+                wd.check2_window({"GITHUB_EVENT_NAME": "workflow_dispatch", "CHECK2_WINDOW_HOURS": wider})
+
     def test_the_ruled_numbers(self) -> None:
         self.assertEqual((wd.RAN_WITHIN_HOURS, wd.LOCK_WITHIN_HOURS, wd.FLEET_WITHIN_HOURS), (26, 168, 336))
 

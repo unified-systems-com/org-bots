@@ -378,7 +378,11 @@ def check2_window(env: dict[str, str]) -> int:
         return LOCK_WITHIN_HOURS
     if not re.fullmatch(r"[0-9]{1,6}", raw):
         raise WatchdogError("CHECK2_WINDOW_HOURS must be a whole number of hours")
-    return int(raw)
+    hours = int(raw)
+    # Shorten only: a longer window could pass a stale lock file and close a real alert.
+    if hours > LOCK_WITHIN_HOURS:
+        raise WatchdogError(f"CHECK2_WINDOW_HOURS can only shorten the window: at most {LOCK_WITHIN_HOURS}")
+    return hours
 
 
 def run_url(env: dict[str, str]) -> str:
