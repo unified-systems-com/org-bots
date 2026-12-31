@@ -101,18 +101,23 @@ documentation.
   into `main` gets a normal verdict.
   Step: in Codacy, open the repository's Settings, Branches, and enable `release-X.Y.x`. A PR
   opened after that gets a normal verdict. A PR opened **before** it keeps the empty result,
-  and closing and reopening it did not refresh that within ten minutes when tried; a new commit
-  pushed to the PR is the next thing to try (untried). Do not merge a fix on an empty Codacy
-  result.
+  and closing and reopening it did not refresh that within ten minutes when tried. Replacing it
+  with a new PR from the same commits got a verdict at once, so do that. Do not merge a fix on an
+  empty Codacy result.
 - **CodeQL (default setup). Open: no step known yet.** Observed: PRs into the maintenance branch
-  have no "Analyze" or "CodeQL" checks at all, though PRs into `main` have them, **and adding the branch to the org
-  rulesets did not change that**: a PR opened after the ruleset change still got none. So default
-  setup does not treat a ruleset-covered branch as one it should scan. Code that exists only on
-  the maintenance line is therefore not scanned by CodeQL, before or after merge (SonarCloud
-  still analyses those PRs). No step is known yet that turns it on; the candidates, untried, are
-  a classic branch protection rule on the branch, or CodeQL advanced setup with the branch named
-  in its workflow. Until the owner picks one, treat the missing CodeQL check on a maintenance PR
-  as expected, and say so in the PR.
+  get no "Analyze" or "CodeQL" checks and no CodeQL analysis, though PRs into `main` get them,
+  **and adding the branch to the org rulesets did not change that**: PRs opened after the ruleset
+  change still got none. SonarCloud still analyses those PRs. Not yet observed: whether a push to
+  the branch itself (the merge of a fix) is scanned. The first merge shows it; look for a CodeQL
+  analysis on `refs/heads/release-X.Y.x` afterwards and record the answer here.
+  No ruleset requires a CodeQL check on either branch, so its absence blocks nothing by itself.
+  That makes a missing CodeQL check on a maintenance PR **a known gap, not a pass**: name it in
+  the PR, and the owner decides, each time, whether that fix merges without it. For the first
+  maintenance branch the owner chose to merge, because the fixes were the same code that had
+  already passed CodeQL on `main`; a fix that exists only on the maintenance line has no such
+  cover. No step is known yet that turns the PR check on. The candidates, untried, are a classic
+  branch protection rule on the branch, or CodeQL advanced setup with the branch named in its
+  workflow; choosing one is tracked as housekeeping.
 
 Seen working without any step: the repository's own workflows (CI, AI review capture) and
 SonarCloud, which analysed PRs into the maintenance branch as it does for `main`.
