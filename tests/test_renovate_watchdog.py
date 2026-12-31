@@ -378,7 +378,9 @@ class MainTest(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(wd, "GitHub", return_value=gh), mock.patch.object(wd.discover_fleet, "discover", return_value=fleet), \
                 contextlib.redirect_stdout(out):
-            code = wd.main([], env or {})
+            # The fixed time the fixtures are dated around, never the real clock: with the real
+            # clock the fixtures age, and every test here would change its answer with the date.
+            code = wd.main([], env or {}, NOW)
         return code, out.getvalue()
 
     def test_healthy_is_zero_and_writes_nothing(self) -> None:
@@ -412,7 +414,7 @@ class MainTest(unittest.TestCase):
         with mock.patch.object(wd, "GitHub", return_value=FakeGitHub(healthy_routes())), \
                 mock.patch.object(wd.discover_fleet, "discover", side_effect=wd.discover_fleet.DiscoveryError("no list")), \
                 contextlib.redirect_stdout(out):
-            self.assertEqual(wd.main([], {}), 1)
+            self.assertEqual(wd.main([], {}, NOW), 1)
         self.assertIn("fleet discovery", out.getvalue())
 
     def test_a_scheduled_run_cannot_shorten_the_window(self) -> None:
