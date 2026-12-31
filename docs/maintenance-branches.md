@@ -91,21 +91,34 @@ Some checks on a pull request come from an outside app with its own list of bran
 workflow in the repository. A ruleset does not reach those: the app has to be told about the
 maintenance branch separately, or its check on a PR into that branch never gives a verdict.
 
-Do this after the ruleset change and before the first fix is merged into the branch. Both entries
-below are **observed on the first maintenance branch, not yet confirmed against the vendor's own
-documentation**; correct them here when that is done.
+Do this after the ruleset change and before the first fix is merged into the branch. Each entry
+says how far it has been confirmed; neither has been checked against the vendor's own
+documentation.
 
-- **Codacy.** Observed: on PRs into a new `release-X.Y.x`, "Codacy Static Code Analysis" completed
-  as `action_required` with no results, while the same change into `main` got a normal verdict.
-  The likely cause is that Codacy analyses only the branches enabled in its repository settings.
-  Step: in Codacy, open the repository's Settings, Branches, enable `release-X.Y.x`, and wait for
-  its first analysis of the branch to finish. Then re-run or re-push the open PRs so they get a
-  real verdict. Do not merge a fix on an empty Codacy result.
-- **CodeQL (default setup).** Observed: PRs into the same branch had no "Analyze" or "CodeQL"
-  checks at all, though PRs into `main` have them. Default setup scans pull requests into the
-  default branch and into protected branches, so this is expected to start once the rulesets
-  cover the branch; check that the next PR into it shows the CodeQL checks, and if not, look at
-  the repository's code scanning settings.
+- **Codacy. Confirmed on the first maintenance branch.** Codacy analyses only the branches
+  enabled in its repository settings. Until `release-X.Y.x` is enabled there, "Codacy Static Code
+  Analysis" on a PR into it completes as `action_required` with no results, while the same change
+  into `main` gets a normal verdict.
+  Step: in Codacy, open the repository's Settings, Branches, and enable `release-X.Y.x`. A PR
+  opened after that gets a normal verdict. A PR opened **before** it keeps the empty result,
+  and closing and reopening it did not refresh that within ten minutes when tried. Replacing it
+  with a new PR from the same commits got a verdict at once, so do that. Do not merge a fix on an
+  empty Codacy result.
+- **CodeQL (default setup). Open: no step known yet.** Observed: PRs into the maintenance branch
+  get no "Analyze" or "CodeQL" checks and no CodeQL analysis, though PRs into `main` get them,
+  **and adding the branch to the org rulesets did not change that**: PRs opened after the ruleset
+  change still got none. SonarCloud still analyses those PRs. Pushes to
+  the branch were not scanned either: after the first fixes and the release PR merged there was
+  no CodeQL analysis on `refs/heads/release-X.Y.x` and no CodeQL run for the branch. So default
+  setup covers neither side of a maintenance branch.
+  No ruleset requires a CodeQL check on either branch, so its absence blocks nothing by itself.
+  That makes a missing CodeQL check on a maintenance PR **a known gap, not a pass**: name it in
+  the PR, and the owner decides, each time, whether that fix merges without it. For the first
+  maintenance branch the owner chose to merge, because the fixes were the same code that had
+  already passed CodeQL on `main`; a fix that exists only on the maintenance line has no such
+  cover. No step is known yet that turns the PR check on. The candidates, untried, are a classic
+  branch protection rule on the branch, or CodeQL advanced setup with the branch named in its
+  workflow; choosing one is tracked as housekeeping.
 
 Seen working without any step: the repository's own workflows (CI, AI review capture) and
 SonarCloud, which analysed PRs into the maintenance branch as it does for `main`.
@@ -136,6 +149,10 @@ gh workflow run release-please.yml -R unified-systems-com/org-bots \
 3. Review and merge the release PR.
 4. Dispatch again. The run tags the merge commit `vX.Y.Z` and publishes the GitHub Release.
 
+This path has run end to end once, on the first maintenance branch: step 2 opened the release PR
+into the branch, step 4 tagged and published it, and the run's log shows GitHub had moved the
+"Latest" badge to the maintenance release and the run put it back (see below).
+
 There is no backstop here: step 4 does not happen until someone dispatches. A changed set of
 fixes after step 2 also needs a new dispatch to refresh the release PR.
 
@@ -154,7 +171,8 @@ scripts/cut-release.sh <repo> --target-branch release-X.Y.x [--yes]
 - **The "Latest" badge stays where it was.** GitHub marks a newly published release as Latest,
   and release-please does not say otherwise. A `target_branch` run (and `cut-release.sh
   --target-branch`) reads the repository's latest release before tagging and puts the badge back
-  if the maintenance release took it. If that fails the run goes red and says so; fix it with
+  if the maintenance release took it (seen on the first maintenance release: it did take it, and
+  the run put it back). If that fails the run goes red and says so; fix it with
   `gh release edit <tag> -R unified-systems-com/<repo> --latest`.
 - **Bot-run approval holds pins to it.** `scripts/approve_bot_runs.py` approves a pinned commit of
   one of our repositories only when it is on that repository's default branch (README, "Approving
