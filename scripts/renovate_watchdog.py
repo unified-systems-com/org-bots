@@ -460,13 +460,14 @@ def record(gh: GitHub, verdict: Verdict, now: datetime, url: str, dry_run: bool)
 # --------------------------------------------------------------------------- main
 
 
-def main(argv: list[str] | None = None, env: dict[str, str] | None = None) -> int:
+def main(argv: list[str] | None = None, env: dict[str, str] | None = None, now: datetime | None = None) -> int:
+    # `now` is for the tests, which pass a fixed time; a real run leaves it out and reads the clock.
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="read and decide, print the issue text, write nothing")
     args = ap.parse_args(argv)
     env = dict(os.environ) if env is None else env
     gh = GitHub(env.get("GITHUB_TOKEN") or env.get("GH_TOKEN"))
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc) if now is None else now
     try:
         hours = check2_window(env)
         try:
