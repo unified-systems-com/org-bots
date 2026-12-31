@@ -82,9 +82,29 @@ name="${repo_arg#"${ORG}/"}"
 REPO="${ORG}/${name}"
 for t in docker gh git jq; do command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 1; }; done
 gh repo view "$REPO" --json name >/dev/null
+
+# Fail closed on an unprotected maintenance branch: every rule TYPE in effect on the default
+# branch must also be in effect on the maintenance branch (types, not their parameters). A new
+# release-X.Y.x has no rules until the org rulesets name it (docs/maintenance-branches.md,
+# "Ruleset coverage"). A read that fails refuses too. Same check as the workflow's.
+require_branch_rules() {
+  local branch=$1 default want have rule missing=""
+  default="$(gh api "repos/${REPO}" --jq .default_branch)" && [[ -n "$default" ]] \
+    && want="$(gh api "repos/${REPO}/rules/branches/${default}?per_page=100" --jq '[.[].type] | unique | join(" ")')" \
+    && have="$(gh api "repos/${REPO}/rules/branches/${branch}?per_page=100" --jq '[.[].type] | unique | join(" ")')" \
+    || { echo "could not read the branch rules of ${REPO}; refusing to release from ${branch}" >&2; return 1; }
+  for rule in $want; do
+    [[ " ${have} " == *" ${rule} "* ]] || missing="${missing} ${rule}"
+  done
+  [[ -z "$missing" ]] || {
+    echo "refusing: ${branch} lacks branch rules that ${default} has (${missing# }). An org owner adds the maintenance pattern to the org rulesets first: docs/maintenance-branches.md, \"Ruleset coverage\"" >&2
+    return 1
+  }
+}
 if [[ -n "$target_branch" ]]; then
   gh api "repos/${REPO}/branches/${target_branch}" --jq .name >/dev/null \
     || { echo "${REPO} has no branch ${target_branch}" >&2; exit 1; }
+  require_branch_rules "$target_branch" || exit 1
 fi
 
 ME_NAME="$(git config user.name || true)"; ME_EMAIL="$(git config user.email || true)"

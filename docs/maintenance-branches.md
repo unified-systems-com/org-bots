@@ -72,7 +72,15 @@ gh api repos/unified-systems-com/<repo>/rules/branches/main          --jq '.[].t
 gh api repos/unified-systems-com/<repo>/rules/branches/<a release-please--... branch> --jq '.[].type'
 ```
 
-Until the rulesets carry the pattern, a maintenance branch is protected only by convention.
+Until the rulesets carry the pattern, a maintenance branch is protected only by convention, and
+**nothing is released from it**: a `target_branch` run, and both hand scripts with
+`--target-branch`, first read the rules in effect on the default branch and on the maintenance
+branch and refuse, naming what is missing, unless every rule type on the default branch is also
+on the maintenance branch. A failed read refuses too. The check compares rule types (pull
+request required, no deletion, no force push, ...), not their parameters, so it shows the branch
+is covered by the same kinds of rule, not that every setting is identical; the commands above are
+still the real check. So the ruleset change comes first, before the first fix is merged into the
+branch.
 
 ## Releasing from it
 
@@ -95,8 +103,8 @@ gh workflow run release-please.yml -R unified-systems-com/org-bots \
 There is no backstop here: step 4 does not happen until someone dispatches. A changed set of
 fixes after step 2 also needs a new dispatch to refresh the release PR.
 
-`target_branch` needs `only=<one repository>`, and the branch must exist; otherwise the run is
-refused. Leaving it empty is an ordinary default-branch run.
+`target_branch` needs `only=<one repository>`, the branch must exist, and it must carry the
+default branch's rules ("Ruleset coverage"); otherwise the run is refused. Leaving it empty is an ordinary default-branch run.
 
 By hand, when the App lane is unavailable, the same option on both scripts:
 

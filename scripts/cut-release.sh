@@ -77,12 +77,32 @@ PIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../release-please" && pwd)"
 
 gh repo view "$REPO" --json name >/dev/null   # fails loudly on a typo or no access
 
+# Fail closed on an unprotected maintenance branch: every rule TYPE in effect on the default
+# branch must also be in effect on the maintenance branch (types, not their parameters). A new
+# release-X.Y.x has no rules until the org rulesets name it (docs/maintenance-branches.md,
+# "Ruleset coverage"). A read that fails refuses too. Same check as the workflow's.
+require_branch_rules() {
+  local branch=$1 default want have rule missing=""
+  default="$(gh api "repos/${REPO}" --jq .default_branch)" && [[ -n "$default" ]] \
+    && want="$(gh api "repos/${REPO}/rules/branches/${default}?per_page=100" --jq '[.[].type] | unique | join(" ")')" \
+    && have="$(gh api "repos/${REPO}/rules/branches/${branch}?per_page=100" --jq '[.[].type] | unique | join(" ")')" \
+    || { echo "could not read the branch rules of ${REPO}; refusing to release from ${branch}" >&2; return 1; }
+  for rule in $want; do
+    [[ " ${have} " == *" ${rule} "* ]] || missing="${missing} ${rule}"
+  done
+  [[ -z "$missing" ]] || {
+    echo "refusing: ${branch} lacks branch rules that ${default} has (${missing# }). An org owner adds the maintenance pattern to the org rulesets first: docs/maintenance-branches.md, \"Ruleset coverage\"" >&2
+    return 1
+  }
+}
+
 # The branch this cut is for: the maintenance branch when given, else the default branch. REF is
 # empty for the default branch, so those reads are what they were before the option existed.
 REF=""; TARGET=()
 if [[ -n "$target_branch" ]]; then
   gh api "repos/${REPO}/branches/${target_branch}" --jq .name >/dev/null \
     || { echo "${REPO} has no branch ${target_branch}" >&2; exit 1; }
+  require_branch_rules "$target_branch" || exit 1
   BASE="$target_branch"; REF="?ref=${target_branch}"; TARGET=(--target-branch="$target_branch")
 else
   BASE="$(gh api "repos/${REPO}" --jq .default_branch)"

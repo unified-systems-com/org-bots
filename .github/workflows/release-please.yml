@@ -232,6 +232,27 @@ jobs:
                 echo "::error::${repo} has no branch ${base} (or it could not be read)"
                 failed+=("$repo"); continue
               fi
+              # Fail closed on an unprotected maintenance branch. A new release-X.Y.x has no
+              # rules until the org rulesets name it, and this lane must not tag and publish from
+              # a branch that takes direct pushes. So every rule TYPE in effect on the default
+              # branch must also be in effect on the maintenance branch (types, not their
+              # parameters). A read that fails refuses too.
+              if ! default=$(gh api "repos/${repo}" --jq '.default_branch') || [[ -z "$default" ]] \
+                 || ! want=$(gh api "repos/${repo}/rules/branches/${default}?per_page=100" --jq '[.[].type] | unique | join(" ")') \
+                 || ! have=$(gh api "repos/${repo}/rules/branches/${base}?per_page=100" --jq '[.[].type] | unique | join(" ")'); then
+                echo "::endgroup::"
+                echo "::error::could not read the branch rules of ${repo}; nothing released from ${base}"
+                failed+=("$repo"); continue
+              fi
+              missing=()
+              for rule in $want; do
+                [[ " ${have} " == *" ${rule} "* ]] || missing+=("$rule")
+              done
+              if (( ${#missing[@]} )); then
+                echo "::endgroup::"
+                echo "::error::${repo}: ${base} lacks branch rules that ${default} has (${missing[*]}); nothing released. An org owner adds the maintenance pattern to the org rulesets first: docs/maintenance-branches.md, \"Ruleset coverage\""
+                failed+=("$repo"); continue
+              fi
             elif ! base=$(gh api "repos/${repo}" --jq '.default_branch') || [[ -z "$base" ]]; then
               echo "::endgroup::"
               echo "::error::could not read ${repo}'s default branch"
