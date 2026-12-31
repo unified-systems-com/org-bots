@@ -107,9 +107,10 @@ documentation.
 - **CodeQL (default setup). Open: no step known yet.** Observed: PRs into the maintenance branch
   get no "Analyze" or "CodeQL" checks and no CodeQL analysis, though PRs into `main` get them,
   **and adding the branch to the org rulesets did not change that**: PRs opened after the ruleset
-  change still got none. SonarCloud still analyses those PRs. Not yet observed: whether a push to
-  the branch itself (the merge of a fix) is scanned. The first merge shows it; look for a CodeQL
-  analysis on `refs/heads/release-X.Y.x` afterwards and record the answer here.
+  change still got none. SonarCloud still analyses those PRs. Pushes to
+  the branch were not scanned either: after the first fixes and the release PR merged there was
+  no CodeQL analysis on `refs/heads/release-X.Y.x` and no CodeQL run for the branch. So default
+  setup covers neither side of a maintenance branch.
   No ruleset requires a CodeQL check on either branch, so its absence blocks nothing by itself.
   That makes a missing CodeQL check on a maintenance PR **a known gap, not a pass**: name it in
   the PR, and the owner decides, each time, whether that fix merges without it. For the first
@@ -148,6 +149,10 @@ gh workflow run release-please.yml -R unified-systems-com/org-bots \
 3. Review and merge the release PR.
 4. Dispatch again. The run tags the merge commit `vX.Y.Z` and publishes the GitHub Release.
 
+This path has run end to end once, on the first maintenance branch: step 2 opened the release PR
+into the branch, step 4 tagged and published it, and the run's log shows GitHub had moved the
+"Latest" badge to the maintenance release and the run put it back (see below).
+
 There is no backstop here: step 4 does not happen until someone dispatches. A changed set of
 fixes after step 2 also needs a new dispatch to refresh the release PR.
 
@@ -166,7 +171,8 @@ scripts/cut-release.sh <repo> --target-branch release-X.Y.x [--yes]
 - **The "Latest" badge stays where it was.** GitHub marks a newly published release as Latest,
   and release-please does not say otherwise. A `target_branch` run (and `cut-release.sh
   --target-branch`) reads the repository's latest release before tagging and puts the badge back
-  if the maintenance release took it. If that fails the run goes red and says so; fix it with
+  if the maintenance release took it (seen on the first maintenance release: it did take it, and
+  the run put it back). If that fails the run goes red and says so; fix it with
   `gh release edit <tag> -R unified-systems-com/<repo> --latest`.
 - **Bot-run approval holds pins to it.** `scripts/approve_bot_runs.py` approves a pinned commit of
   one of our repositories only when it is on that repository's default branch (README, "Approving
