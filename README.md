@@ -27,7 +27,8 @@ on `pull_request`, so a fork's PR can trigger only GitHub's read-only CodeQL sca
 | `renovate/global.js` | Renovate's global config: tap (named) plus the discovered repositories, the bot identity (from environment variables), no onboarding, no dashboard. PR limits are Renovate's defaults |
 | `renovate/preset.js` | The shared repository config every discovered repository gets, including tap's boot-record pin manager, exact pins for plugins' third-party Python dependencies (plugins have no lock file), and the TAP floor (`requires_tap`), which moves when TAP's minor version does and never for a patch |
 | `renovate/boot-records/` | The digest refresh Renovate runs after bumping an in-package boot record: `refresh.py`, tap's `tap.boot_records` vendored at a pinned commit (`tap/`, `tap-vendor.json`), `vendor.py` to check or move the pin, and its offline tests |
-| `.github/workflows/release-please.yml` | release-please as the App, over the discovered repositories and tap: `github-release`, then `release-pr`, then the boot-record digest refresh. Hourly over the whole fleet, tap included; by dispatch, the same (`fleet`, the default) or one repository (`only`) |
+| `.github/workflows/release-please.yml` | release-please as the App, over the discovered repositories and tap: `github-release`, then `release-pr`, then the boot-record digest refresh. Hourly over the whole fleet, tap included; by dispatch, the same (`fleet`, the default) or one repository (`only`). A dispatch with `target_branch` does the same for one repository's maintenance branch (`docs/maintenance-branches.md`) |
+| `docs/maintenance-branches.md` | The standard for patch releases on an older minor line: the `release-X.Y.x` branch, how fixes reach it, its CI and ruleset coverage, and how to release from it |
 | `.github/workflows/renovate-watchdog.yml`, `scripts/renovate_watchdog.py` | The Renovate watchdog. Daily at 20:00 UTC it checks that Renovate still produces: the last scheduled `renovate` run succeeded within 26 hours, tap has an open lock file maintenance pull request or a `uv.lock` commit within 7 days, tap has no `renovate/*` branch without an open pull request, and every fleet repository had a Renovate pull request within 14 days. A failure opens ONE issue here labelled `renovate-watchdog`, updated in place and closed by the first passing run. Read-only `GITHUB_TOKEN` plus `issues: write` on this repository; no App key, no `bots` environment. Red only when the watchdog itself could not read or write |
 | `scripts/discover_fleet.py` | Which repositories both bots and `approve_bot_runs.py` act on: see [The fleet](#the-fleet) |
 | `scripts/cut-release.sh` | `github-release` run by the maintainer, by hand, for one repository. Optional: the App's run tags every merged release PR, tap's included, on its own. Dry run by default |
@@ -198,6 +199,17 @@ false (GitHub refuses `queue: max` with it true).
 
 tap needs no dispatch to be tagged: it tags itself (`skip-github-release`; its
 `publish-release-tags.yml` runs on the merge).
+
+**From a maintenance branch.** A patch release for a minor line that `main` has moved past comes
+from that repository's `release-X.Y.x` branch, and only by dispatch:
+
+```
+gh workflow run release-please.yml -R unified-systems-com/org-bots -f only=<repo> -f target_branch=release-X.Y.x
+```
+
+Once to open the release PR into that branch, and once more after it is merged, to tag it.
+[`docs/maintenance-branches.md`](docs/maintenance-branches.md) is the standard: the branch, how
+fixes reach it, the ruleset change it needs, and what follows from a tag that is not on `main`.
 
 **Cutting by hand (optional).** `scripts/cut-release.sh` makes the same `github-release` call with
 your own `gh` login instead of the App's token. Nothing requires it. Reach for it when the App

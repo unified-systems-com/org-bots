@@ -23,6 +23,12 @@
 #   3. The boot-record digest refresh (below), pushed to the release branch.
 # Nothing is released until a human merges that repository's release PR.
 #
+# Maintenance branches: a dispatch that also sets `target_branch` (release-X.Y.x) does the same
+# three steps for that branch of the ONE repository `only` names: release-please gets
+# `--target-branch`, reads its config and manifest from that branch, and opens the release PR
+# into it. Scheduled runs and dispatches without the input work on default branches only.
+# docs/maintenance-branches.md is the standard.
+#
 # Credential: the App's private key, held ONLY as the `TAP_RELEASE_PLEASE_PRIVATE_KEY` secret of
 # this repository's `bots` environment (deploys from `main` only). Each run mints an installation
 # token for ONLY this run's repositories (the whole fleet, or the one a dispatch names) with
@@ -39,7 +45,7 @@
 # released once it has release-please-config.json and .release-please-manifest.json at its
 # root; until then this job skips it with a notice (see "not configured" below).
 name: release-please
-run-name: release-please (${{ inputs.only || 'fleet' }}, ${{ github.event_name }}, by ${{ github.actor }})
+run-name: release-please (${{ inputs.only || 'fleet' }}${{ inputs.target_branch && format(' @ {0}', inputs.target_branch) || '' }}, ${{ github.event_name }}, by ${{ github.actor }})
 
 on:
   # Hourly, over the whole fleet in one run: tap and every discovered repository. A scheduled run
@@ -56,6 +62,11 @@ on:
         description: "Run on this ONE repository (name, no owner): tap or a discovered one. \"fleet\" (the default) runs tap plus every discovered repository."
         required: false
         default: "fleet"
+        type: string
+      target_branch:
+        description: "Release from this maintenance branch (release-X.Y.x) of the ONE repository named in `only`, not from its default branch. Leave empty for the default branch. docs/maintenance-branches.md."
+        required: false
+        default: ""
         type: string
 
 permissions: {}
@@ -116,8 +127,21 @@ jobs:
           # The discovered repositories plus tap (`.fleet` and `.core`).
           FLEET_JSON: ${{ needs.discover.outputs.fleet }}
           ONLY: ${{ inputs.only || 'fleet' }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
         run: |
           set -euo pipefail
+          # A maintenance-branch run: the name must be the standard's (release-X.Y.x, never an
+          # arbitrary ref), and it names a branch of ONE repository, so `only` must name it.
+          if [[ -n "$TARGET_BRANCH" ]]; then
+            if [[ ! "$TARGET_BRANCH" =~ ^release-[0-9]+\.[0-9]+\.x$ ]]; then
+              echo "::error::target_branch must be a maintenance branch named release-X.Y.x (docs/maintenance-branches.md)"
+              exit 1
+            fi
+            if [[ "$ONLY" == "fleet" ]]; then
+              echo "::error::target_branch needs only=<one repository>; a maintenance branch belongs to one repository"
+              exit 1
+            fi
+          fi
           mapfile -t repos < <(jq -r '(.fleet + (.core // [])) | unique | .[]' <<< "$FLEET_JSON")
           if [[ "$ONLY" != "fleet" ]]; then
             # One repository: it must be a discovered one, not an arbitrary name.
@@ -141,6 +165,7 @@ jobs:
             fi
           done
           echo "repos=$(IFS=,; echo "${repos[*]}")" >> "$GITHUB_OUTPUT"
+          echo "target_branch=${TARGET_BRANCH}" >> "$GITHUB_OUTPUT"
 
       - name: Mint the tap-release-please token for these repositories only
         id: app
@@ -159,6 +184,8 @@ jobs:
           RP_TOKEN: ${{ steps.app.outputs.token }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           REPOS: ${{ steps.slice.outputs.repos }}
+          # Empty, or a maintenance branch the slice step has checked (release-X.Y.x).
+          TARGET_BRANCH: ${{ steps.slice.outputs.target_branch }}
           # The App's bot user, for the digest-refresh commit's identity. Public. If the App is
           # ever recreated this changes: gh api 'users/tap-release-please[bot]' --jq .id
           BOT_ID: "352957841"
@@ -171,6 +198,23 @@ jobs:
           askpass_helper='!f() { echo username=x-access-token; echo "password=${RP_TOKEN}"; }; f'
           failed=()
           IFS=',' read -r -a repos <<< "$REPOS"
+          # Checked again here, before it reaches a URL or a command line.
+          if [[ -n "$TARGET_BRANCH" && ! "$TARGET_BRANCH" =~ ^release-[0-9]+\.[0-9]+\.x$ ]]; then
+            echo "::error::an unusable target branch reached the release loop"
+            exit 1
+          fi
+          if [[ -n "$TARGET_BRANCH" ]] && (( ${#repos[@]} != 1 )); then
+            echo "::error::a target branch reached the release loop with more than one repository"
+            exit 1
+          fi
+          # The branch this run releases from, per repository: the maintenance branch when one
+          # is named, else the repository's default branch. `ref` and `target` stay empty for the
+          # default branch, so those calls are exactly what they were before the input existed.
+          ref=""; target=()
+          if [[ -n "$TARGET_BRANCH" ]]; then
+            ref="?ref=${TARGET_BRANCH}"
+            target=(--target-branch="$TARGET_BRANCH")
+          fi
           for name in "${repos[@]}"; do
             if [[ ! "$name" =~ ^[A-Za-z0-9._-]+$ || "$name" == "." || "$name" == ".." ]]; then
               echo "::error::an unusable repository name reached the release loop"
@@ -179,10 +223,25 @@ jobs:
             repo="unified-systems-com/${name}"
             echo "::group::${repo}"
 
+            # The base branch of this run's release PR (step 3 picks the PR by it). A named
+            # maintenance branch must exist: release-please would otherwise fail less plainly.
+            if [[ -n "$TARGET_BRANCH" ]]; then
+              base="$TARGET_BRANCH"
+              if ! gh api "repos/${repo}/branches/${base}" --jq '.name' > /dev/null; then
+                echo "::endgroup::"
+                echo "::error::${repo} has no branch ${base} (or it could not be read)"
+                failed+=("$repo"); continue
+              fi
+            elif ! base=$(gh api "repos/${repo}" --jq '.default_branch') || [[ -z "$base" ]]; then
+              echo "::endgroup::"
+              echo "::error::could not read ${repo}'s default branch"
+              failed+=("$repo"); continue
+            fi
+
             # Not configured: a discovered repository without release-please's two files at its
             # root has nothing to release yet. Skipped with a notice, not a failure, so the
             # topic can be applied before a repository adopts release-please.
-            if ! root=$(gh api "repos/${repo}/contents/" --jq '.[].name'); then
+            if ! root=$(gh api "repos/${repo}/contents/${ref}" --jq '.[].name'); then
               echo "::endgroup::"
               echo "::error::could not list ${repo}'s root"
               failed+=("$repo"); continue
@@ -196,7 +255,7 @@ jobs:
 
             # Own lane: a repository that still runs its own release-please workflow has an
             # in-repo release PR already; a second one from here would compete with it.
-            if ! workflows=$(gh api "repos/${repo}/contents/.github/workflows" --jq '.[].name'); then
+            if ! workflows=$(gh api "repos/${repo}/contents/.github/workflows${ref}" --jq '.[].name'); then
               echo "::endgroup::"
               echo "::error::could not list ${repo}'s workflows"
               failed+=("$repo"); continue
@@ -208,10 +267,11 @@ jobs:
             fi
 
             # The "tags itself" marker: release-please's own top-level `skip-github-release`, read
-            # from the repository's config on its default branch, as release-please reads it.
+            # from the repository's config on the branch this run releases from, as release-please
+            # reads it.
             # Absent or false: this run tags. true: the repository tags itself, step 1 is skipped.
             # Anything else stops this repository.
-            if ! tags_itself=$(gh api "repos/${repo}/contents/release-please-config.json" --jq '.content' \
+            if ! tags_itself=$(gh api "repos/${repo}/contents/release-please-config.json${ref}" --jq '.content' \
                                 | base64 -d | jq -r 'if has("skip-github-release") then .["skip-github-release"] | if type == "boolean" then tostring else "invalid" end else "false" end'); then
               echo "::endgroup::"
               echo "::error::could not read ${repo}'s release-please-config.json"
@@ -226,23 +286,55 @@ jobs:
                 ;;
             esac
 
+            # A maintenance release must never take the repository's "Latest" badge. release-please
+            # does not say which release is latest, and GitHub then marks the one just created.
+            # So a maintenance-branch run notes the latest release before step 1 and puts it back
+            # after, if step 1 moved it. Read before anything is tagged: a read that fails stops
+            # this repository with nothing changed. Default-branch runs do none of this.
+            latest_before=""
+            if [[ -n "$TARGET_BRANCH" && "$tags_itself" == "false" ]]; then
+              if ! latest_before=$(gh api "repos/${repo}/releases/latest" --jq '.tag_name') \
+                 || [[ ! "$latest_before" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+                echo "::endgroup::"
+                echo "::error::could not read ${repo}'s latest release before a maintenance release; nothing tagged"
+                failed+=("$repo"); continue
+              fi
+            fi
+
             # 1. Tag and publish a release whose PR a human has merged. Not capped: it opens no PR.
             if [[ "$tags_itself" == "true" ]]; then
               echo "::notice::${repo} tags itself (skip-github-release: true); github-release skipped"
             elif ! npx --no-install release-please github-release \
                  --token="$RP_TOKEN" --repo-url="$repo" \
                  --config-file=release-please-config.json \
-                 --manifest-file=.release-please-manifest.json; then
+                 --manifest-file=.release-please-manifest.json "${target[@]}"; then
               echo "::endgroup::"
               echo "::error::release-please github-release failed for ${repo}"
               failed+=("$repo"); continue
+            fi
+
+            # The badge, put back (see above). A failure here is reported and fails the run, but
+            # does not stop steps 2 and 3: the release is already cut, and its PR state should
+            # still be brought up to date.
+            if [[ -n "$latest_before" ]]; then
+              if ! latest_after=$(gh api "repos/${repo}/releases/latest" --jq '.tag_name'); then
+                echo "::error::could not read ${repo}'s latest release after the maintenance release; check its Latest badge by hand"
+                failed+=("$repo")
+              elif [[ "$latest_after" != "$latest_before" ]]; then
+                if gh release edit "$latest_before" -R "$repo" --latest > /dev/null; then
+                  echo "::notice::${repo}: ${latest_after} was published from ${TARGET_BRANCH}; Latest put back on ${latest_before}"
+                else
+                  echo "::error::${repo}: ${latest_after} took the Latest badge and it could not be put back on ${latest_before}"
+                  failed+=("$repo")
+                fi
+              fi
             fi
 
             # 2. Open or refresh the rolling release PR.
             if ! npx --no-install release-please release-pr \
                  --token="$RP_TOKEN" --repo-url="$repo" \
                  --config-file=release-please-config.json \
-                 --manifest-file=.release-please-manifest.json; then
+                 --manifest-file=.release-please-manifest.json "${target[@]}"; then
               echo "::endgroup::"
               echo "::error::release-please release-pr failed for ${repo}"
               failed+=("$repo"); continue
@@ -257,8 +349,10 @@ jobs:
             # digests already right, nothing is pushed. release-please rewrites the branch only
             # when the release notes change, and this step runs again right after it does.
             # Only a PR whose branch is in this repository is picked: a fork PR can be named
-            # anything, so a `release-please--*` fork PR must not be refreshed.
-            if ! branch=$(gh pr list -R "$repo" --state open --limit 100 \
+            # anything, so a `release-please--*` fork PR must not be refreshed. And only the
+            # release PR INTO this run's branch (`--base`): a repository with a maintenance branch
+            # can have two release PRs open at once, one per branch, and each run refreshes its own.
+            if ! branch=$(gh pr list -R "$repo" --state open --base "$base" --limit 100 \
                             --json headRefName,isCrossRepository \
                             --jq '[.[] | select(.isCrossRepository | not) | select(.headRefName | startswith("release-please--")) | .headRefName] | first // empty'); then
               echo "::endgroup::"
