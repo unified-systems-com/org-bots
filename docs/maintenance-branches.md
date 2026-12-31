@@ -79,7 +79,9 @@ branch and refuse, naming what is missing, unless every rule on the default bran
 the maintenance branch **from the same ruleset** (the rule type and the ruleset id both match). A
 failed read refuses too. Matching the ruleset, not only the rule type, is what makes the
 parameters the same: a separate, weaker rule of the same type on the maintenance branch does not
-pass. A repository whose default branch is also covered by a ruleset of its own must extend that
+pass. A default branch that reports no rules at all refuses as well, since there is nothing to
+compare against. The check sees rulesets only: legacy branch protection is not reported by the
+rules API and does not count, and the fleet uses rulesets. A repository whose default branch is also covered by a ruleset of its own must extend that
 ruleset to the maintenance branch as well. So the ruleset change comes first, before the first
 fix is merged into the branch.
 

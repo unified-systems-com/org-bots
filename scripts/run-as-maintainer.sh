@@ -95,6 +95,12 @@ require_branch_rules() {
     && have="$(gh api "repos/${REPO}/rules/branches/${branch}?per_page=100" --jq '[.[] | "\(.type)@\(.ruleset_id)"] | unique | join(" ")')"; }; then
     echo "could not read the branch rules of ${REPO}; refusing to release from ${branch}" >&2; return 1
   fi
+  # No rules at all on the default branch is not "nothing to require": it is nothing to compare
+  # against, and an equally bare maintenance branch must not pass.
+  [[ -n "$want" ]] || {
+    echo "refusing: ${default} of ${REPO} reports no branch rules, so ${branch} cannot be shown to be protected; nothing is released from it. docs/maintenance-branches.md, \"Ruleset coverage\"" >&2
+    return 1
+  }
   for rule in $want; do
     [[ " ${have} " == *" ${rule} "* ]] || missing="${missing} ${rule}"
   done

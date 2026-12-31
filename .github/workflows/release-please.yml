@@ -245,6 +245,13 @@ jobs:
                 echo "::error::could not read the branch rules of ${repo}; nothing released from ${base}"
                 failed+=("$repo"); continue
               fi
+              # No rules at all on the default branch is not "nothing to require": it is nothing
+              # to compare against, and an equally bare maintenance branch must not pass.
+              if [[ -z "$want" ]]; then
+                echo "::endgroup::"
+                echo "::error::${repo}: ${default} reports no branch rules, so ${base} cannot be shown to be protected; nothing released. docs/maintenance-branches.md, \"Ruleset coverage\""
+                failed+=("$repo"); continue
+              fi
               missing=()
               for rule in $want; do
                 [[ " ${have} " == *" ${rule} "* ]] || missing+=("$rule")
