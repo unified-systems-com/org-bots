@@ -91,21 +91,28 @@ Some checks on a pull request come from an outside app with its own list of bran
 workflow in the repository. A ruleset does not reach those: the app has to be told about the
 maintenance branch separately, or its check on a PR into that branch never gives a verdict.
 
-Do this after the ruleset change and before the first fix is merged into the branch. Both entries
-below are **observed on the first maintenance branch, not yet confirmed against the vendor's own
-documentation**; correct them here when that is done.
+Do this after the ruleset change and before the first fix is merged into the branch. Each entry
+says how far it has been confirmed; neither has been checked against the vendor's own
+documentation.
 
-- **Codacy.** Observed: on PRs into a new `release-X.Y.x`, "Codacy Static Code Analysis" completed
-  as `action_required` with no results, while the same change into `main` got a normal verdict.
-  The likely cause is that Codacy analyses only the branches enabled in its repository settings.
-  Step: in Codacy, open the repository's Settings, Branches, enable `release-X.Y.x`, and wait for
-  its first analysis of the branch to finish. Then re-run or re-push the open PRs so they get a
-  real verdict. Do not merge a fix on an empty Codacy result.
-- **CodeQL (default setup).** Observed: PRs into the same branch had no "Analyze" or "CodeQL"
-  checks at all, though PRs into `main` have them. Default setup scans pull requests into the
-  default branch and into protected branches, so this is expected to start once the rulesets
-  cover the branch; check that the next PR into it shows the CodeQL checks, and if not, look at
-  the repository's code scanning settings.
+- **Codacy. Confirmed on the first maintenance branch.** Codacy analyses only the branches
+  enabled in its repository settings. Until `release-X.Y.x` is enabled there, "Codacy Static Code
+  Analysis" on a PR into it completes as `action_required` with no results, while the same change
+  into `main` gets a normal verdict.
+  Step: in Codacy, open the repository's Settings, Branches, and enable `release-X.Y.x`. A PR
+  opened after that gets a normal verdict. A PR opened **before** it keeps the empty result,
+  and closing and reopening it did not refresh that within ten minutes when tried; a new commit
+  pushed to the PR is the next thing to try (untried). Do not merge a fix on an empty Codacy
+  result.
+- **CodeQL (default setup). Open: no step known yet.** Observed: PRs into the maintenance branch
+  have no "Analyze" or "CodeQL" checks at all, though PRs into `main` have them, **and adding the branch to the org
+  rulesets did not change that**: a PR opened after the ruleset change still got none. So default
+  setup does not treat a ruleset-covered branch as one it should scan. Code that exists only on
+  the maintenance line is therefore not scanned by CodeQL, before or after merge (SonarCloud
+  still analyses those PRs). No step is known yet that turns it on; the candidates, untried, are
+  a classic branch protection rule on the branch, or CodeQL advanced setup with the branch named
+  in its workflow. Until the owner picks one, treat the missing CodeQL check on a maintenance PR
+  as expected, and say so in the PR.
 
 Seen working without any step: the repository's own workflows (CI, AI review capture) and
 SonarCloud, which analysed PRs into the maintenance branch as it does for `main`.
