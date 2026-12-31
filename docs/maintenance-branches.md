@@ -85,6 +85,37 @@ rules API and does not count, and the fleet uses rulesets. A repository whose de
 ruleset to the maintenance branch as well. So the ruleset change comes first, before the first
 fix is merged into the branch.
 
+## App checks that have to be told about the branch
+
+Some checks on a pull request come from an outside app with its own list of branches, not from a
+workflow in the repository. A ruleset does not reach those: the app has to be told about the
+maintenance branch separately, or its check on a PR into that branch never gives a verdict.
+
+Do this after the ruleset change and before the first fix is merged into the branch. Both entries
+below are **observed on the first maintenance branch, not yet confirmed against the vendor's own
+documentation**; correct them here when that is done.
+
+- **Codacy.** Observed: on PRs into a new `release-X.Y.x`, "Codacy Static Code Analysis" completed
+  as `action_required` with no results, while the same change into `main` got a normal verdict.
+  The likely cause is that Codacy analyses only the branches enabled in its repository settings.
+  Step: in Codacy, open the repository's Settings, Branches, enable `release-X.Y.x`, and wait for
+  its first analysis of the branch to finish. Then re-run or re-push the open PRs so they get a
+  real verdict. Do not merge a fix on an empty Codacy result.
+- **CodeQL (default setup).** Observed: PRs into the same branch had no "Analyze" or "CodeQL"
+  checks at all, though PRs into `main` have them. Default setup scans pull requests into the
+  default branch and into protected branches, so this is expected to start once the rulesets
+  cover the branch; check that the next PR into it shows the CodeQL checks, and if not, look at
+  the repository's code scanning settings.
+
+Seen working without any step: the repository's own workflows (CI, AI review capture) and
+SonarCloud, which analysed PRs into the maintenance branch as it does for `main`.
+
+Check any PR into the branch against a recent PR into `main`; the two lists should match:
+
+```
+gh pr checks <number> -R unified-systems-com/<repo>
+```
+
 ## Releasing from it
 
 release-please runs for a maintenance branch only when asked; the hourly run covers default
@@ -95,6 +126,8 @@ gh workflow run release-please.yml -R unified-systems-com/org-bots \
   -f only=<repo> -f target_branch=release-X.Y.x
 ```
 
+0. Once per branch: the ruleset change ("Ruleset coverage"), then the app checks ("App checks
+   that have to be told about the branch").
 1. Merge the fix PRs into `release-X.Y.x`.
 2. Dispatch as above. release-please reads its config and manifest **from that branch** and opens
    the release PR into it (`chore(release-X.Y.x): release X.Y.Z`), and the run refreshes that PR's
