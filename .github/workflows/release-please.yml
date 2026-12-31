@@ -234,12 +234,13 @@ jobs:
               fi
               # Fail closed on an unprotected maintenance branch. A new release-X.Y.x has no
               # rules until the org rulesets name it, and this lane must not tag and publish from
-              # a branch that takes direct pushes. So every rule TYPE in effect on the default
-              # branch must also be in effect on the maintenance branch (types, not their
-              # parameters). A read that fails refuses too.
+              # a branch that takes direct pushes. So every rule in effect on the default branch
+              # must also be in effect on the maintenance branch FROM THE SAME RULESET (rule type
+              # and ruleset id both match): its parameters are then the same ones, not a weaker
+              # rule of the same type. A read that fails refuses too.
               if ! default=$(gh api "repos/${repo}" --jq '.default_branch') || [[ -z "$default" ]] \
-                 || ! want=$(gh api "repos/${repo}/rules/branches/${default}?per_page=100" --jq '[.[].type] | unique | join(" ")') \
-                 || ! have=$(gh api "repos/${repo}/rules/branches/${base}?per_page=100" --jq '[.[].type] | unique | join(" ")'); then
+                 || ! want=$(gh api "repos/${repo}/rules/branches/${default}?per_page=100" --jq '[.[] | "\(.type)@\(.ruleset_id)"] | unique | join(" ")') \
+                 || ! have=$(gh api "repos/${repo}/rules/branches/${base}?per_page=100" --jq '[.[] | "\(.type)@\(.ruleset_id)"] | unique | join(" ")'); then
                 echo "::endgroup::"
                 echo "::error::could not read the branch rules of ${repo}; nothing released from ${base}"
                 failed+=("$repo"); continue
@@ -250,7 +251,7 @@ jobs:
               done
               if (( ${#missing[@]} )); then
                 echo "::endgroup::"
-                echo "::error::${repo}: ${base} lacks branch rules that ${default} has (${missing[*]}); nothing released. An org owner adds the maintenance pattern to the org rulesets first: docs/maintenance-branches.md, \"Ruleset coverage\""
+                echo "::error::${repo}: ${base} lacks branch rules that ${default} has, as type@ruleset-id (${missing[*]}); nothing released. Each rule must come from the same ruleset as on the default branch (a different ruleset with the same settings does not count), so an org owner extends those same rulesets to the maintenance pattern first: docs/maintenance-branches.md, \"Ruleset coverage\""
                 failed+=("$repo"); continue
               fi
             elif ! base=$(gh api "repos/${repo}" --jq '.default_branch') || [[ -z "$base" ]]; then

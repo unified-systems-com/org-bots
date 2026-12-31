@@ -75,12 +75,13 @@ gh api repos/unified-systems-com/<repo>/rules/branches/<a release-please--... br
 Until the rulesets carry the pattern, a maintenance branch is protected only by convention, and
 **nothing is released from it**: a `target_branch` run, and both hand scripts with
 `--target-branch`, first read the rules in effect on the default branch and on the maintenance
-branch and refuse, naming what is missing, unless every rule type on the default branch is also
-on the maintenance branch. A failed read refuses too. The check compares rule types (pull
-request required, no deletion, no force push, ...), not their parameters, so it shows the branch
-is covered by the same kinds of rule, not that every setting is identical; the commands above are
-still the real check. So the ruleset change comes first, before the first fix is merged into the
-branch.
+branch and refuse, naming what is missing, unless every rule on the default branch is also on
+the maintenance branch **from the same ruleset** (the rule type and the ruleset id both match). A
+failed read refuses too. Matching the ruleset, not only the rule type, is what makes the
+parameters the same: a separate, weaker rule of the same type on the maintenance branch does not
+pass. A repository whose default branch is also covered by a ruleset of its own must extend that
+ruleset to the maintenance branch as well. So the ruleset change comes first, before the first
+fix is merged into the branch.
 
 ## Releasing from it
 
