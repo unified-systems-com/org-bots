@@ -6,7 +6,12 @@
 # unavailable.
 #
 #   scripts/run-as-maintainer.sh <repo> renovate [--dry-run | --yes]
-#   scripts/run-as-maintainer.sh <repo> release  [--dry-run | --yes]
+#   scripts/run-as-maintainer.sh <repo> release  [--dry-run | --yes] [--target-branch release-X.Y.x]
+#
+# --target-branch (release only): work on that maintenance branch of <repo> in place of its
+# default branch, as the workflow's `target_branch` input does (docs/maintenance-branches.md).
+# release-please reads its config and manifest from that branch and opens the release PR into
+# it; the sign-off step then handles that branch's release PR only.
 #
 # Default is --dry-run: report what would change, write nothing. --yes writes.
 #
@@ -50,10 +55,13 @@ RENOVATE_IMAGE="ghcr.io/renovatebot/renovate@sha256:e262ed52b23dd8c545c80faf5b1a
 NODE_IMAGE="node:22-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c"
 SUFFIX="[via maintainer-run]"
 
-usage() { echo "usage: $0 <repo> renovate|release [--dry-run | --yes]" >&2; exit 2; }
-repo_arg=""; tool=""; mode="dry-run"
+usage() { echo "usage: $0 <repo> renovate|release [--dry-run | --yes] [--target-branch release-X.Y.x]" >&2; exit 2; }
+repo_arg=""; tool=""; mode="dry-run"; target_branch=""; target_given=0; want_target=0
 for a in "$@"; do
+  if (( want_target )); then target_branch="$a"; want_target=0; continue; fi
   case "$a" in
+    --target-branch) want_target=1; target_given=1 ;;
+    --target-branch=*) target_branch="${a#--target-branch=}"; target_given=1 ;;
     --dry-run) mode="dry-run" ;;
     --yes) mode="yes" ;;
     renovate|release) [[ -z "$tool" ]] || usage; tool="$a" ;;
@@ -62,12 +70,50 @@ for a in "$@"; do
     *) [[ -z "$repo_arg" ]] || usage; repo_arg="$a" ;;
   esac
 done
+(( want_target )) && usage
 [[ -n "$repo_arg" && -n "$tool" ]] || usage
+if (( target_given )); then
+  [[ "$tool" == "release" ]] || { echo "--target-branch is for release only" >&2; exit 2; }
+  [[ "$target_branch" =~ ^release-[0-9]+\.[0-9]+\.x$ ]] \
+    || { echo "--target-branch must be a maintenance branch named release-X.Y.x" >&2; exit 2; }
+fi
 name="${repo_arg#"${ORG}/"}"
 [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "not a repository name in ${ORG}: ${repo_arg}" >&2; exit 2; }
 REPO="${ORG}/${name}"
 for t in docker gh git jq; do command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 1; }; done
 gh repo view "$REPO" --json name >/dev/null
+
+# Fail closed on an unprotected maintenance branch: every rule in effect on the default branch
+# must also be in effect on the maintenance branch, FROM THE SAME RULESET (rule type and ruleset
+# id both match), so its parameters are the same ones and not a weaker rule of the same type. A new
+# release-X.Y.x has no rules until the org rulesets name it (docs/maintenance-branches.md,
+# "Ruleset coverage"). A read that fails refuses too. Same check as the workflow's.
+require_branch_rules() {
+  local branch=$1 default want have rule missing=""
+  if ! { default="$(gh api "repos/${REPO}" --jq .default_branch)" && [[ -n "$default" ]] \
+    && want="$(gh api "repos/${REPO}/rules/branches/${default}?per_page=100" --jq '[.[] | "\(.type)@\(.ruleset_id)"] | unique | join(" ")')" \
+    && have="$(gh api "repos/${REPO}/rules/branches/${branch}?per_page=100" --jq '[.[] | "\(.type)@\(.ruleset_id)"] | unique | join(" ")')"; }; then
+    echo "could not read the branch rules of ${REPO}; refusing to release from ${branch}" >&2; return 1
+  fi
+  # No rules at all on the default branch is not "nothing to require": it is nothing to compare
+  # against, and an equally bare maintenance branch must not pass.
+  [[ -n "$want" ]] || {
+    echo "refusing: ${default} of ${REPO} reports no branch rules, so ${branch} cannot be shown to be protected; nothing is released from it. docs/maintenance-branches.md, \"Ruleset coverage\"" >&2
+    return 1
+  }
+  for rule in $want; do
+    [[ " ${have} " == *" ${rule} "* ]] || missing="${missing} ${rule}"
+  done
+  [[ -z "$missing" ]] || {
+    echo "refusing: ${branch} lacks branch rules that ${default} has, as type@ruleset-id (${missing# }). Each rule must come from the same ruleset as on the default branch (a different ruleset with the same settings does not count), so an org owner extends those same rulesets to the maintenance pattern first: docs/maintenance-branches.md, \"Ruleset coverage\"" >&2
+    return 1
+  }
+}
+if [[ -n "$target_branch" ]]; then
+  gh api "repos/${REPO}/branches/${target_branch}" --jq .name >/dev/null \
+    || { echo "${REPO} has no branch ${target_branch}" >&2; exit 1; }
+  require_branch_rules "$target_branch" || exit 1
+fi
 
 ME_NAME="$(git config user.name || true)"; ME_EMAIL="$(git config user.email || true)"
 [[ -n "$ME_NAME" && -n "$ME_EMAIL" ]] || { echo "set git config user.name and user.email" >&2; exit 1; }
@@ -167,6 +213,8 @@ run_release() {
   # empty array as unbound, and --yes leaves dry empty.
   pin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../release-please" && pwd)"
   [[ "$mode" == "dry-run" ]] && dry=(--dry-run)
+  # Appended only when given, so without it release-please gets the arguments it always got.
+  [[ -n "$target_branch" ]] && dry+=(--target-branch="$target_branch")
   out="$(RP_TOKEN="$TOKEN" REPO="$REPO" docker run --rm -e RP_TOKEN -e REPO -v "${pin_dir}:/pin:ro" "$NODE_IMAGE" sh -c '
       set -eu
       export NPM_CONFIG_UPDATE_NOTIFIER=false
@@ -192,10 +240,11 @@ refresh_record_digests() {
 }
 
 # Amend each tool-written branch's single unsigned commit with your sign-off and an issue-link
-# trailer. Skips anything that is not exactly one commit of yours over the default branch.
+# trailer. Skips anything that is not exactly one commit of yours over the base branch: the
+# default branch, or the maintenance branch given as the third argument.
 sign_off() {
-  local prefix=$1 trailer=$2 default work b n head_email body
-  default="$(gh api "repos/${REPO}" --jq .default_branch)"
+  local prefix=$1 trailer=$2 default=${3:-} work b n head_email body
+  [[ -n "$default" ]] || default="$(gh api "repos/${REPO}" --jq .default_branch)"
   work="$(mktemp -d)"; trap 'rm -rf "$work"' RETURN
   git -c credential.helper= -c "credential.helper=!f() { echo username=x-access-token; echo \"password=\${GH_SIGN_TOKEN}\"; }; f" \
     clone --quiet --filter=blob:none "https://github.com/${REPO}.git" "$work/r"
@@ -208,7 +257,7 @@ sign_off() {
     [[ "$head_email" == "$ME_EMAIL" ]] || { echo "skip ${b}: last commit is not yours (${head_email})"; continue; }
     git -C "$work/r" checkout --quiet -B "$b" "origin/${b}"
     old="$(git -C "$work/r" rev-parse HEAD)"
-    if [[ "$prefix" == "release-please--" ]]; then
+    if [[ "$prefix" == release-please--* ]]; then
       refresh_record_digests "$work/r" || echo "warn ${b}: the boot-record digests could not be refreshed; conformance may fail" >&2
     fi
     if grep -q '^Signed-off-by:' <<< "$body"; then
@@ -240,7 +289,15 @@ if [[ "$mode" == "yes" ]]; then
   export GH_SIGN_TOKEN="$TOKEN"
   case "$tool" in
     renovate) sign_off "renovate/" "No-issue: dependency update (Renovate, run by hand)" ;;
-    release)  sign_off "release-please--" "No-issue: release PR (release-please, run by hand)" ;;
+    release)
+      if [[ -n "$target_branch" ]]; then
+        # release-please names a release branch after its target: release-please--branches--<target>,
+        # then nothing or --components--<name>. Only that branch, counted over the target.
+        sign_off "release-please--branches--${target_branch//./\\.}(--|\$)" \
+          "No-issue: release PR (release-please, run by hand)" "$target_branch"
+      else
+        sign_off "release-please--" "No-issue: release PR (release-please, run by hand)"
+      fi ;;
   esac
   echo "Open PRs on ${REPO}:"
   gh pr list -R "$REPO" --author "@me" --state open --json number,title --jq '.[] | "  #\(.number) \(.title)"'
